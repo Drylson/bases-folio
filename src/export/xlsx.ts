@@ -288,7 +288,7 @@ function buildSummarySheetXml(
 			options.highlightOverdue,
 		);
 		const durationDays = resolved ? Math.max(1, diffUtcDays(resolved.startDate, resolved.endDate) + 1) : null;
-		const progressVal = row.progress !== null ? row.progress : tone === "done" ? 100 : 0;
+		const progressVal = tone === "done" ? 100 : (row.progress ?? 0);
 		const styleIndex = tone === "overdue" ? 4 : idx % 2 === 1 ? 2 : 0;
 		const values: CellScalar[] = [
 			row.fileName,

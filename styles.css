@@ -376,6 +376,92 @@
 	margin-top: 18px;
 }
 
+.bf-modal-actions button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.bf-hidden {
+	display: none;
+}
+
+.bf-date-control {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.bf-date-input {
+	font-size: var(--font-ui-small);
+	padding: 4px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-form-field);
+	color: var(--text-normal);
+}
+
+.bf-date-input.is-invalid {
+	border-color: var(--color-red);
+}
+
+.bf-clear-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 4px 8px;
+	height: auto;
+	cursor: pointer;
+}
+
+.bf-inline-error {
+	font-size: var(--font-ui-smaller);
+	color: var(--color-red);
+	background: color-mix(in srgb, var(--color-red) 12%, transparent);
+	border-left: 3px solid var(--color-red);
+	border-radius: var(--radius-s);
+	padding: 6px 10px;
+	margin: 4px 0 8px;
+}
+
+.bf-progress-control {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: nowrap;
+}
+
+.bf-progress-step-btn {
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	font-size: 1rem;
+	line-height: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+}
+
+.bf-progress-slider {
+	width: 110px;
+	accent-color: var(--interactive-accent);
+	cursor: pointer;
+}
+
+.bf-progress-number {
+	width: 56px;
+	text-align: right;
+	font-size: var(--font-ui-small);
+	padding: 4px 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-form-field);
+	color: var(--text-normal);
+}
+
+.bf-progress-unit {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
 /* Mobile responsiveness */
 @media (max-width: 640px) {
 	.bf-view-root {
@@ -396,5 +482,20 @@
 	.bf-quick-meta {
 		order: 3;
 		width: 100%;
+	}
+	.bf-date-control {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.bf-progress-control {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.bf-progress-slider {
+		width: 96px;
+	}
+	.bf-progress-step-btn {
+		width: 32px;
+		height: 32px;
 	}
 }

@@ -259,11 +259,11 @@ export function computeSummaryKpis(
 			overdueItems += 1;
 		}
 
-		if (row.progress !== null) {
-			progressSum += row.progress;
-			progressCount += 1;
-		} else if (tone === "done") {
+		if (tone === "done") {
 			progressSum += 100;
+			progressCount += 1;
+		} else if (row.progress !== null) {
+			progressSum += row.progress;
 			progressCount += 1;
 		}
 	}
@@ -373,11 +373,7 @@ export function buildGanttLayout(
 			const barWidth = item.isMilestone
 				? 16
 				: Math.max(14, Math.round(durationDays * pxPerDay));
-			const progress = item.row.progress !== null
-				? item.row.progress
-				: statusTone === "done"
-					? 100
-					: 0;
+			const progress = statusTone === "done" ? 100 : (item.row.progress ?? 0);
 			const progressWidth = item.isMilestone
 				? 0
 				: Math.round((barWidth * progress) / 100);

@@ -44,4 +44,4 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" main.js manifest.json styles.css \
             --title "Bases Folio ${GITHUB_REF_NAME}" \
-            --notes "Release Bases Folio v${GITHUB_REF_NAME}: interactive Gantt/Timeline view for Obsidian Bases plus CSV, Markdown/Mermaid, vector PDF, 2-sheet Excel (.xlsx), standalone HTML, and vector SVG exports on desktop and mobile. Includes fixed authorUrl and GitHub artifact attestations."
+            --notes "Release Bases Folio v${GITHUB_REF_NAME}: interactive Gantt/Timeline view for Obsidian Bases plus CSV, Markdown/Mermaid, vector PDF, 2-sheet Excel (.xlsx), standalone HTML, and vector SVG exports on desktop and mobile."

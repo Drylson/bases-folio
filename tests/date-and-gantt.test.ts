@@ -205,4 +205,39 @@ describe("Gantt layout and SVG renderer", () => {
 		expect(svg).not.toContain("<Spec>");
 		expect(svg).toContain("<polygon"); // milestone diamond
 	});
+
+	it("treats Done status with progress 0 as 100% in KPIs and bar fill", () => {
+		const dataset: NormalizedDataset = {
+			title: "Done check",
+			baseName: "Done check",
+			generatedAt: new Date(Date.UTC(2026, 11, 24)),
+			columns: [{ id: "file.name", label: "Item" }],
+			groups: [""],
+			rows: [
+				{
+					filePath: "Task.md",
+					fileName: "Finished task",
+					groupKey: "",
+					values: { "file.name": "Finished task" },
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 1),
+					endDate: toUtcDate(2026, 11, 5),
+					progress: 0,
+					status: "Done",
+					isMilestone: false,
+				},
+			],
+		};
+
+		const layout = buildGanttLayout(dataset, {
+			scale: "week",
+			locale: "en",
+			highlightOverdue: true,
+			today: toUtcDate(2026, 11, 24)!,
+		});
+		expect(layout.kpis.completedItems).toBe(1);
+		expect(layout.kpis.averageProgress).toBe(100);
+		expect(layout.bars[0]?.progress).toBe(100);
+		expect(layout.bars[0]?.progressWidth).toBe(layout.bars[0]?.width);
+	});
 });

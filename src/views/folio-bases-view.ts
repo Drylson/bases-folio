@@ -299,7 +299,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				startDate: formatIsoDate(row.startDate),
 				endDate: formatIsoDate(row.endDate),
 				status: row.status,
-				progress: row.progress !== null ? String(row.progress) : "",
+				progress: row.progress,
 			},
 			async (updated) => {
 				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
@@ -318,11 +318,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 					} else {
 						delete fm[statusKey];
 					}
-					if (updated.progress !== null) {
-						fm[progressKey] = updated.progress;
-					} else {
-						delete fm[progressKey];
-					}
+					fm[progressKey] = updated.progress;
 				});
 				new Notice(t(locale, "editSaved", { name: row.fileName }));
 			},

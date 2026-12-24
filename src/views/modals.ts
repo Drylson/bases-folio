@@ -9,7 +9,16 @@ import {
 	type ResolvedLocale,
 } from "../types";
 import { t } from "../i18n";
-import { isIsoDateString } from "../gantt/date-parser";
+import {
+	canonicalStatusLabel,
+	clampProgress,
+	normalizeScheduleForSave,
+	resolveInitialStatusAndProgress,
+	syncProgressForStatusChange,
+	syncStatusForProgressChange,
+	validateDateRange,
+	type ScheduleStatusSelection,
+} from "../gantt/schedule-validation";
 
 export interface ProUpgradeModalCallbacks {
 	onGetLicense: () => void;
@@ -77,19 +86,30 @@ export interface EditScheduleValues {
 	startDate: string;
 	endDate: string;
 	status: string;
-	progress: string;
+	progress: number | null;
 }
 
 export class EditScheduleModal extends Modal {
 	private locale: ResolvedLocale;
 	private itemName: string;
-	private values: EditScheduleValues;
+	private startDate: string;
+	private endDate: string;
+	private statusKey: ScheduleStatusSelection;
+	private customStatus: string;
+	private progressValue: number;
 	private onSave: (updated: {
 		startDate: string;
 		endDate: string;
 		status: string;
-		progress: number | null;
+		progress: number;
 	}) => Promise<void>;
+
+	private endDateInput: HTMLInputElement | null = null;
+	private dateErrorEl: HTMLElement | null = null;
+	private saveBtn: HTMLButtonElement | null = null;
+	private statusSelectEl: HTMLSelectElement | null = null;
+	private progressSliderEl: HTMLInputElement | null = null;
+	private progressNumberEl: HTMLInputElement | null = null;
 
 	constructor(
 		app: App,
@@ -100,13 +120,19 @@ export class EditScheduleModal extends Modal {
 			startDate: string;
 			endDate: string;
 			status: string;
-			progress: number | null;
+			progress: number;
 		}) => Promise<void>,
 	) {
 		super(app);
 		this.locale = locale;
 		this.itemName = itemName;
-		this.values = { ...initial };
+		this.startDate = initial.startDate.trim();
+		this.endDate = initial.endDate.trim();
+
+		const resolved = resolveInitialStatusAndProgress(initial.status, initial.progress);
+		this.statusKey = resolved.statusKey;
+		this.customStatus = resolved.customStatus;
+		this.progressValue = resolved.progress;
 		this.onSave = onSave;
 	}
 
@@ -117,87 +143,278 @@ export class EditScheduleModal extends Modal {
 
 		this.setTitle(`${t(this.locale, "editModalTitle")} — ${this.itemName}`);
 
-		new Setting(contentEl)
+		// Start date picker + clear button
+		const startSetting = new Setting(contentEl)
 			.setName(t(this.locale, "editStartDateLabel"))
-			.setDesc(t(this.locale, "editStartDateDesc"))
-			.addText((text) => {
-				text.setPlaceholder("2026-12-23")
-					.setValue(this.values.startDate)
-					.onChange((val) => {
-						this.values.startDate = val.trim();
-					});
-			});
+			.setDesc(t(this.locale, "editStartDateDesc"));
+		const startControl = startSetting.controlEl.createDiv({ cls: "bf-date-control" });
+		const startInput = startControl.createEl("input", {
+			cls: "bf-date-input",
+			type: "date",
+			value: this.startDate,
+		});
+		const startClearBtn = startControl.createEl("button", {
+			cls: "bf-clear-btn",
+			text: t(this.locale, "editClearDate"),
+			attr: { type: "button" },
+		});
 
-		new Setting(contentEl)
+		// End date picker + clear button
+		const endSetting = new Setting(contentEl)
 			.setName(t(this.locale, "editEndDateLabel"))
-			.setDesc(t(this.locale, "editEndDateDesc"))
-			.addText((text) => {
-				text.setPlaceholder("2026-12-30")
-					.setValue(this.values.endDate)
-					.onChange((val) => {
-						this.values.endDate = val.trim();
-					});
-			});
+			.setDesc(t(this.locale, "editEndDateDesc"));
+		const endControl = endSetting.controlEl.createDiv({ cls: "bf-date-control" });
+		const endInput = endControl.createEl("input", {
+			cls: "bf-date-input",
+			type: "date",
+			value: this.endDate,
+		});
+		this.endDateInput = endInput;
+		const endClearBtn = endControl.createEl("button", {
+			cls: "bf-clear-btn",
+			text: t(this.locale, "editClearDate"),
+			attr: { type: "button" },
+		});
 
+		// Inline validation error message for inverted/invalid dates
+		this.dateErrorEl = contentEl.createDiv({
+			cls: "bf-inline-error bf-hidden",
+			attr: { role: "alert" },
+		});
+
+		const applyStartChange = (nextStart: string) => {
+			this.startDate = nextStart.trim();
+			startInput.value = this.startDate;
+			this.syncDateValidation();
+		};
+		const applyEndChange = (nextEnd: string) => {
+			this.endDate = nextEnd.trim();
+			endInput.value = this.endDate;
+			this.syncDateValidation();
+		};
+
+		startInput.addEventListener("input", () => applyStartChange(startInput.value));
+		startInput.addEventListener("change", () => applyStartChange(startInput.value));
+		startClearBtn.addEventListener("click", () => applyStartChange(""));
+
+		endInput.addEventListener("input", () => applyEndChange(endInput.value));
+		endInput.addEventListener("change", () => applyEndChange(endInput.value));
+		endClearBtn.addEventListener("click", () => applyEndChange(""));
+
+		// Status dropdown (synced with progress)
 		new Setting(contentEl)
 			.setName(t(this.locale, "editStatusLabel"))
-			.addText((text) => {
-				text.setPlaceholder(t(this.locale, "statusInProgress"))
-					.setValue(this.values.status)
-					.onChange((val) => {
-						this.values.status = val.trim();
-					});
+			.setDesc(t(this.locale, "editStatusDesc"))
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("planned", canonicalStatusLabel("planned", this.locale))
+					.addOption("in-progress", canonicalStatusLabel("in-progress", this.locale))
+					.addOption("blocked", canonicalStatusLabel("blocked", this.locale))
+					.addOption("done", canonicalStatusLabel("done", this.locale));
+
+				if (this.statusKey === "custom" && this.customStatus) {
+					dropdown.addOption("custom", this.customStatus);
+				}
+
+				dropdown.setValue(this.statusKey).onChange((val) => {
+					this.statusKey = val as ScheduleStatusSelection;
+					this.progressValue = syncProgressForStatusChange(this.statusKey, this.progressValue);
+					this.syncProgressWidgets();
+				});
+				this.statusSelectEl = dropdown.selectEl;
 			});
 
-		new Setting(contentEl)
+		// Progress slider + step buttons + exact numeric input (synced with status)
+		const progressSetting = new Setting(contentEl)
 			.setName(t(this.locale, "editProgressLabel"))
-			.addText((text) => {
-				text.setPlaceholder("0–100")
-					.setValue(this.values.progress)
-					.onChange((val) => {
-						this.values.progress = val.trim();
-					});
-			});
+			.setDesc(t(this.locale, "editProgressDesc"));
+		const progressControl = progressSetting.controlEl.createDiv({ cls: "bf-progress-control" });
 
+		const decBtn = progressControl.createEl("button", {
+			cls: "bf-progress-step-btn",
+			text: "−",
+			attr: {
+				type: "button",
+				"aria-label": t(this.locale, "editProgressDecreaseAria"),
+			},
+		});
+
+		const slider = progressControl.createEl("input", {
+			cls: "bf-progress-slider",
+			type: "range",
+			attr: {
+				min: "0",
+				max: "100",
+				step: "5",
+			},
+		});
+		slider.value = String(this.progressValue);
+		this.progressSliderEl = slider;
+
+		const incBtn = progressControl.createEl("button", {
+			cls: "bf-progress-step-btn",
+			text: "+",
+			attr: {
+				type: "button",
+				"aria-label": t(this.locale, "editProgressIncreaseAria"),
+			},
+		});
+
+		const numberInput = progressControl.createEl("input", {
+			cls: "bf-progress-number",
+			type: "number",
+			attr: {
+				min: "0",
+				max: "100",
+				step: "1",
+				inputmode: "numeric",
+			},
+		});
+		numberInput.value = String(this.progressValue);
+		this.progressNumberEl = numberInput;
+
+		progressControl.createSpan({ cls: "bf-progress-unit", text: "%" });
+
+		const applyProgress = (nextRaw: number, updateNumberBox = true) => {
+			const next = clampProgress(nextRaw);
+			this.progressValue = next;
+			this.statusKey = syncStatusForProgressChange(next, this.statusKey);
+			if (this.statusSelectEl) {
+				this.statusSelectEl.value = this.statusKey;
+			}
+			if (this.progressSliderEl) {
+				this.progressSliderEl.value = String(next);
+			}
+			if (updateNumberBox && this.progressNumberEl) {
+				this.progressNumberEl.value = String(next);
+			}
+		};
+
+		decBtn.addEventListener("click", () => applyProgress(this.progressValue - 10));
+		incBtn.addEventListener("click", () => applyProgress(this.progressValue + 10));
+		slider.addEventListener("input", () => applyProgress(Number(slider.value)));
+
+		numberInput.addEventListener("input", () => {
+			const raw = numberInput.value.trim();
+			if (raw === "") {
+				return;
+			}
+			const parsed = Number(raw);
+			if (!Number.isFinite(parsed)) {
+				return;
+			}
+			applyProgress(parsed, false);
+		});
+
+		const finalizeNumberInput = () => {
+			const raw = numberInput.value.trim();
+			if (raw === "") {
+				numberInput.value = String(this.progressValue);
+				return;
+			}
+			const parsed = Number(raw);
+			if (!Number.isFinite(parsed)) {
+				numberInput.value = String(this.progressValue);
+				return;
+			}
+			applyProgress(parsed, true);
+		};
+		numberInput.addEventListener("change", finalizeNumberInput);
+		numberInput.addEventListener("blur", finalizeNumberInput);
+
+		// Actions
 		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
 		const cancelBtn = actions.createEl("button", {
 			text: t(this.locale, "exportCancel"),
+			attr: { type: "button" },
 		});
 		cancelBtn.addEventListener("click", () => this.close());
 
 		const saveBtn = actions.createEl("button", {
 			cls: "mod-cta",
 			text: t(this.locale, "editSave"),
+			attr: { type: "button" },
 		});
+		this.saveBtn = saveBtn;
 		saveBtn.addEventListener("click", () => {
 			void this.handleSubmit();
 		});
+
+		this.syncDateValidation();
+		this.syncProgressWidgets();
+	}
+
+	private syncDateValidation(): void {
+		if (this.endDateInput) {
+			if (this.startDate) {
+				this.endDateInput.min = this.startDate;
+			} else {
+				this.endDateInput.removeAttribute("min");
+			}
+		}
+
+		const result = validateDateRange(this.startDate, this.endDate);
+		if (result.ok) {
+			this.endDateInput?.removeClass("is-invalid");
+			if (this.dateErrorEl) {
+				this.dateErrorEl.addClass("bf-hidden");
+				this.dateErrorEl.setText("");
+			}
+			if (this.saveBtn) {
+				this.saveBtn.disabled = false;
+			}
+			return;
+		}
+
+		const msgKey = result.errorCode === "end_before_start" ? "editEndBeforeStart" : "editInvalidDate";
+		this.endDateInput?.addClass("is-invalid");
+		if (this.dateErrorEl) {
+			this.dateErrorEl.removeClass("bf-hidden");
+			this.dateErrorEl.setText(t(this.locale, msgKey));
+		}
+		if (this.saveBtn) {
+			this.saveBtn.disabled = true;
+		}
+	}
+
+	private syncProgressWidgets(): void {
+		if (this.progressSliderEl) {
+			this.progressSliderEl.value = String(this.progressValue);
+		}
+		if (this.progressNumberEl) {
+			this.progressNumberEl.value = String(this.progressValue);
+		}
+		if (this.statusSelectEl) {
+			this.statusSelectEl.value = this.statusKey;
+		}
 	}
 
 	private async handleSubmit(): Promise<void> {
-		if (!isIsoDateString(this.values.startDate) || !isIsoDateString(this.values.endDate)) {
-			new Notice(t(this.locale, "editInvalidDate"));
+		const normalized = normalizeScheduleForSave({
+			startDate: this.startDate,
+			endDate: this.endDate,
+			statusKey: this.statusKey,
+			customStatus: this.customStatus,
+			progress: this.progressValue,
+			locale: this.locale,
+		});
+		if (!normalized.ok) {
+			const msgKey = normalized.errorCode === "end_before_start" ? "editEndBeforeStart" : "editInvalidDate";
+			new Notice(t(this.locale, msgKey));
+			this.syncDateValidation();
 			return;
 		}
-		let parsedProgress: number | null = null;
-		if (this.values.progress !== "") {
-			const num = Number(this.values.progress.replace("%", ""));
-			if (!Number.isFinite(num) || num < 0 || num > 100) {
-				new Notice(t(this.locale, "editInvalidProgress"));
-				return;
-			}
-			parsedProgress = Math.round(num);
-		}
-		await this.onSave({
-			startDate: this.values.startDate,
-			endDate: this.values.endDate,
-			status: this.values.status,
-			progress: parsedProgress,
-		});
+		await this.onSave(normalized.value);
 		this.close();
 	}
 
 	onClose(): void {
+		this.endDateInput = null;
+		this.dateErrorEl = null;
+		this.saveBtn = null;
+		this.statusSelectEl = null;
+		this.progressSliderEl = null;
+		this.progressNumberEl = null;
 		this.contentEl.empty();
 	}
 }

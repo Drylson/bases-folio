@@ -3,6 +3,7 @@ import { toUtcDate } from "../src/gantt/date-parser";
 import { computeScheduleInsights } from "../src/gantt/insights";
 import { formatAssigneesInput, parseAssigneesRaw } from "../src/gantt/schedule-validation";
 import { computeWorkloadSummary } from "../src/gantt/workload";
+import { buildStarterBaseYaml } from "../src/templates/base-templates";
 import type { NormalizedDataset } from "../src/types";
 
 function makeTeamDataset(): NormalizedDataset {
@@ -186,5 +187,14 @@ describe("workload capacity and schedule insights", () => {
 		expect(parseAssigneesRaw({ data: ["Ana", "Luis"] })).toEqual(["Ana", "Luis"]);
 		expect(parseAssigneesRaw(null)).toEqual([]);
 		expect(formatAssigneesInput(["Alex", " ", "Jordan"])).toBe("Alex, Jordan");
+	});
+
+	it("generates focused starter .base YAML without a redundant native Table view", () => {
+		const enYaml = buildStarterBaseYaml("Bases Folio Demo", "en");
+		const esYaml = buildStarterBaseYaml("Bases Folio Demo", "es");
+		expect(enYaml).toContain("type: bases-folio-timeline");
+		expect(enYaml).not.toContain("type: table");
+		expect(esYaml).toContain("type: bases-folio-timeline");
+		expect(esYaml).not.toContain("type: table");
 	});
 });

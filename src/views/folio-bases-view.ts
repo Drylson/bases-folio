@@ -438,6 +438,23 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			.map((r) => ({ filePath: r.filePath, fileName: r.fileName }));
 	}
 
+	private getKnownAssignees(dataset: NormalizedDataset): string[] {
+		const seen = new Map<string, string>();
+		for (const row of dataset.rows) {
+			const names =
+				row.assignees && row.assignees.length > 0
+					? row.assignees
+					: parseAssigneesRaw(row.owner);
+			for (const name of names) {
+				const key = name.toLowerCase();
+				if (!seen.has(key)) {
+					seen.set(key, name);
+				}
+			}
+		}
+		return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+	}
+
 	public openCreateTaskModal(): void {
 		const locale = this.host.getLocale();
 		const dataset = this.buildDatasetSnapshot();
@@ -487,6 +504,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				new Notice(t(locale, "createTaskSuccess", { name: payload.title }));
 			},
 			this.getAvailableTaskOptions(dataset),
+			this.getKnownAssignees(dataset),
 		).open();
 	}
 
@@ -616,6 +634,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			},
 			() => this.openDeleteTaskModal(row),
 			this.getAvailableTaskOptions(dataset, row.filePath),
+			this.getKnownAssignees(dataset),
 		).open();
 	}
 
@@ -1067,7 +1086,10 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const thead = table.createEl("thead");
 		const hr = thead.createEl("tr");
 		hr.createEl("th", { cls: "bf-workload-owner-col", text: t(locale, "createOwnerLabel") });
-		hr.createEl("th", { text: t(locale, "workloadColActiveTotal") });
+		hr.createEl("th", {
+			text: t(locale, "workloadColActiveTotal"),
+			attr: { title: t(locale, "workloadColOpenTotalTip") },
+		});
 		hr.createEl("th", { text: t(locale, "workloadPeak") });
 		hr.createEl("th", { text: t(locale, "reportColStatus") });
 		for (const bucket of summary.buckets) {
@@ -1085,6 +1107,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			});
 			tr.createEl("td", {
 				text: `${owner.active} / ${owner.total}`,
+				attr: {
+					title: t(locale, "workloadRowBreakdownTip", {
+						open: owner.active,
+						done: owner.completed,
+						total: owner.total,
+					}),
+				},
 			});
 			tr.createEl("td", {
 				text: `${owner.peakLoad}`,

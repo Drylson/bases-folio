@@ -709,9 +709,12 @@ export function renderInteractiveGantt(
 		let previewStart = origStart;
 		let previewEnd = origEnd;
 
+		const deadzone = evt.pointerType === "touch" ? 10 : 5;
+
 		const positionTooltip = (clientX: number, clientY: number) => {
 			const shellRect = shell.getBoundingClientRect();
-			const tipX = Math.max(8, Math.min(shellRect.width - 190, clientX - shellRect.left + 12));
+			const maxTipX = Math.max(8, shellRect.width - 190);
+			const tipX = Math.max(8, Math.min(maxTipX, clientX - shellRect.left + 12));
 			const tipY = Math.max(8, clientY - shellRect.top - 34);
 			dragTooltip.setCssProps({
 				"--bf-tip-x": `${Math.round(tipX)}px`,
@@ -769,7 +772,7 @@ export function renderInteractiveGantt(
 
 		const onMove = (moveEvt: PointerEvent) => {
 			const dx = moveEvt.clientX - startClientX;
-			if (!movedBeyondDeadzone && Math.abs(dx) < 5) {
+			if (!movedBeyondDeadzone && Math.abs(dx) < deadzone) {
 				return;
 			}
 			movedBeyondDeadzone = true;

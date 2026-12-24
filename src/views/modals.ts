@@ -429,6 +429,77 @@ function renderDependenciesPicker(
 	}
 }
 
+function renderAssigneeField(
+	contentEl: HTMLElement,
+	locale: ResolvedLocale,
+	initialValue: string,
+	knownAssignees: string[],
+	onChange: (nextVal: string) => void,
+): void {
+	const hasChips = knownAssignees.length > 0;
+	const setting = new Setting(contentEl)
+		.setName(t(locale, "createOwnerLabel"))
+		.setDesc(t(locale, "createOwnerDesc"));
+	if (hasChips) {
+		setting.settingEl.addClass("bf-dep-setting");
+	}
+
+	let currentValue = initialValue;
+	let inputEl: HTMLInputElement | null = null;
+	const chipButtons = new Map<string, HTMLButtonElement>();
+
+	const syncChips = () => {
+		const selected = new Set(parseAssigneesRaw(currentValue).map((name) => name.toLowerCase()));
+		for (const [lower, btn] of chipButtons.entries()) {
+			const isSelected = selected.has(lower);
+			btn.toggleClass("is-selected", isSelected);
+			btn.setAttr("aria-pressed", String(isSelected));
+		}
+	};
+
+	setting.addText((text) => {
+		text.setPlaceholder(t(locale, "createOwnerPlaceholder"))
+			.setValue(initialValue)
+			.onChange((val) => {
+				currentValue = val;
+				onChange(val);
+				syncChips();
+			});
+		inputEl = text.inputEl;
+	});
+
+	if (!hasChips) {
+		return;
+	}
+
+	const chipsWrap = contentEl.createDiv({ cls: "bf-assignee-chips" });
+	for (const person of knownAssignees) {
+		const lower = person.toLowerCase();
+		const btn = chipsWrap.createEl("button", {
+			cls: "bf-assignee-chip",
+			text: person,
+			attr: { type: "button", "aria-pressed": "false" },
+		});
+		chipButtons.set(lower, btn);
+		btn.addEventListener("click", () => {
+			const list = parseAssigneesRaw(currentValue);
+			const idx = list.findIndex((item) => item.toLowerCase() === lower);
+			if (idx >= 0) {
+				list.splice(idx, 1);
+			} else {
+				list.push(person);
+			}
+			currentValue = formatAssigneesInput(list);
+			onChange(currentValue);
+			if (inputEl) {
+				inputEl.value = currentValue;
+			}
+			syncChips();
+		});
+	}
+	syncChips();
+}
+
 export interface EditScheduleValues {
 	startDate: string;
 	endDate: string;
@@ -455,6 +526,7 @@ export class EditScheduleModal extends Modal {
 	private locale: ResolvedLocale;
 	private itemName: string;
 	private ownerValue: string;
+	private knownAssignees: string[];
 	private selectedDeps: Set<string>;
 	private availableTasks: AvailableTaskOption[];
 	private state: ScheduleFieldsState;
@@ -469,6 +541,7 @@ export class EditScheduleModal extends Modal {
 		onSave: (updated: EditScheduleUpdated) => Promise<void>,
 		onRequestDelete?: () => void,
 		availableTasks: AvailableTaskOption[] = [],
+		knownAssignees: string[] = [],
 	) {
 		super(app);
 		this.locale = locale;
@@ -477,6 +550,7 @@ export class EditScheduleModal extends Modal {
 			initial.assignees && initial.assignees.length > 0 ? initial.assignees : initial.owner,
 		);
 		this.ownerValue = formatAssigneesInput(initialAssignees);
+		this.knownAssignees = knownAssignees;
 		this.selectedDeps = new Set(initial.dependsOn ?? []);
 		this.availableTasks = availableTasks;
 
@@ -503,15 +577,15 @@ export class EditScheduleModal extends Modal {
 		this.setTitle(`${t(this.locale, "editModalTitle")} — ${this.itemName}`);
 		renderScheduleFields(contentEl, this.locale, this.state);
 
-		new Setting(contentEl)
-			.setName(t(this.locale, "createOwnerLabel"))
-			.addText((text) => {
-				text.setPlaceholder(t(this.locale, "createOwnerPlaceholder"))
-					.setValue(this.ownerValue)
-					.onChange((val) => {
-						this.ownerValue = val;
-					});
-			});
+		renderAssigneeField(
+			contentEl,
+			this.locale,
+			this.ownerValue,
+			this.knownAssignees,
+			(val) => {
+				this.ownerValue = val;
+			},
+		);
 
 		renderDependenciesPicker(contentEl, this.locale, this.availableTasks, this.selectedDeps);
 
@@ -597,6 +671,7 @@ export class CreateTaskModal extends Modal {
 	private locale: ResolvedLocale;
 	private titleValue = "";
 	private ownerValue = "";
+	private knownAssignees: string[];
 	private selectedDeps = new Set<string>();
 	private availableTasks: AvailableTaskOption[];
 	private state: ScheduleFieldsState;
@@ -607,11 +682,13 @@ export class CreateTaskModal extends Modal {
 		locale: ResolvedLocale,
 		onCreate: (payload: CreateTaskPayload) => Promise<void>,
 		availableTasks: AvailableTaskOption[] = [],
+		knownAssignees: string[] = [],
 	) {
 		super(app);
 		this.locale = locale;
 		this.onCreate = onCreate;
 		this.availableTasks = availableTasks;
+		this.knownAssignees = knownAssignees;
 
 		const today = normalizeToUtcDay(new Date());
 		this.state = {
@@ -646,15 +723,15 @@ export class CreateTaskModal extends Modal {
 
 		renderScheduleFields(contentEl, this.locale, this.state);
 
-		new Setting(contentEl)
-			.setName(t(this.locale, "createOwnerLabel"))
-			.addText((text) => {
-				text.setPlaceholder(t(this.locale, "createOwnerPlaceholder"))
-					.setValue(this.ownerValue)
-					.onChange((val) => {
-						this.ownerValue = val;
-					});
-			});
+		renderAssigneeField(
+			contentEl,
+			this.locale,
+			this.ownerValue,
+			this.knownAssignees,
+			(val) => {
+				this.ownerValue = val;
+			},
+		);
 
 		renderDependenciesPicker(contentEl, this.locale, this.availableTasks, this.selectedDeps);
 
@@ -806,16 +883,6 @@ export class ExportReportModal extends Modal {
 		this.renderForm();
 	}
 
-	private listVaultImages(): string[] {
-		const exts = new Set(["png", "jpg", "jpeg", "webp", "svg", "gif"]);
-		return this.app.vault
-			.getFiles()
-			.filter((f) => exts.has(f.extension.toLowerCase()))
-			.map((f) => f.path)
-			.sort()
-			.slice(0, 60);
-	}
-
 	private renderForm(): void {
 		const { contentEl } = this;
 		const { locale, isPro } = this.config;
@@ -932,21 +999,15 @@ export class ExportReportModal extends Modal {
 		}
 
 		if (isDocFormat && isPro) {
-			const images = this.listVaultImages();
 			new Setting(contentEl)
 				.setName(t(locale, "exportLogoLabel"))
-				.addDropdown((dropdown) => {
-					dropdown.addOption("", t(locale, "exportLogoNone"));
-					const current = (this.options.brandLogoPath ?? "").trim();
-					if (current && !images.includes(current)) {
-						dropdown.addOption(current, current);
-					}
-					for (const imgPath of images) {
-						dropdown.addOption(imgPath, imgPath);
-					}
-					dropdown.setValue(current).onChange((val) => {
-						this.options.brandLogoPath = val;
-					});
+				.setDesc(t(locale, "exportLogoDesc"))
+				.addText((text) => {
+					text.setPlaceholder("Assets/logo.png")
+						.setValue(this.options.brandLogoPath ?? "")
+						.onChange((val) => {
+							this.options.brandLogoPath = val.trim();
+						});
 				});
 		}
 

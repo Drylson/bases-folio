@@ -198,7 +198,6 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 
 export function buildStarterBaseYaml(folderPath: string, locale: ResolvedLocale): string {
 	const timelineName = locale === "es" ? "Cronograma" : "Timeline";
-	const tableName = locale === "es" ? "Tabla" : "Table";
 	const escapedFolder = folderPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 	return `filters:
   and:
@@ -218,17 +217,6 @@ views:
     baselineEndProp: note.baseline_due
     zoomScale: week
     highlightOverdue: true
-    order:
-      - file.name
-      - note.status
-      - note.start
-      - note.due
-      - note.progress
-      - note.owner
-      - note.priority
-      - note.depends_on
-  - type: table
-    name: ${tableName}
     order:
       - file.name
       - note.status

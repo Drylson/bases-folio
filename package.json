@@ -1,6 +1,6 @@
 {
   "name": "bases-folio",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Drag-and-resize Gantt timelines with dependencies, critical path, baseline variance, team workload, and branded PDF, Excel (.xlsx), HTML, SVG, PNG, and CSV reports for Obsidian Bases.",
   "main": "main.js",
   "type": "module",

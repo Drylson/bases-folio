@@ -75,7 +75,7 @@ async function rasterizeDataUrlToJpeg(dataUrl: string, maxW = 240, maxH = 80): P
 				const ratio = Math.min(1, maxW / natW, maxH / natH);
 				const targetW = Math.max(1, Math.round(natW * ratio));
 				const targetH = Math.max(1, Math.round(natH * ratio));
-				const canvas = activeDocument.createElement("canvas");
+				const canvas = createEl("canvas");
 				canvas.width = targetW;
 				canvas.height = targetH;
 				const ctx = canvas.getContext("2d");
@@ -165,7 +165,7 @@ export async function renderSvgToPngBytes(svgString: string, scale = 2): Promise
 				const targetW = Math.max(1, Math.round(rawW * effectiveScale));
 				const targetH = Math.max(1, Math.round(rawH * effectiveScale));
 
-				const canvas = activeDocument.createElement("canvas");
+				const canvas = createEl("canvas");
 				canvas.width = targetW;
 				canvas.height = targetH;
 				const ctx = canvas.getContext("2d");

@@ -240,4 +240,105 @@ describe("Gantt layout and SVG renderer", () => {
 		expect(layout.bars[0]?.progress).toBe(100);
 		expect(layout.bars[0]?.progressWidth).toBe(layout.bars[0]?.width);
 	});
+
+	it("computes priorityTone and owner on GanttBar and renders SVG priority dots and tooltips", () => {
+		const dataset: NormalizedDataset = {
+			title: "Priority test",
+			baseName: "Priority test",
+			generatedAt: new Date(Date.UTC(2026, 11, 24)),
+			columns: [{ id: "file.name", label: "Item" }],
+			groups: [""],
+			rows: [
+				{
+					filePath: "High.md",
+					fileName: "High task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 1),
+					endDate: toUtcDate(2026, 11, 5),
+					progress: 50,
+					status: "In progress",
+					priority: "Alta",
+					owner: "Lucía & Co <Dev>",
+					isMilestone: false,
+				},
+				{
+					filePath: "Medium.md",
+					fileName: "Medium task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 2),
+					endDate: toUtcDate(2026, 11, 6),
+					progress: 20,
+					status: "In progress",
+					priority: "Medium",
+					owner: "Alex",
+					isMilestone: false,
+				},
+				{
+					filePath: "Low.md",
+					fileName: "Low task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 3),
+					endDate: toUtcDate(2026, 11, 7),
+					progress: 0,
+					status: "Planned",
+					priority: "Baja",
+					owner: "",
+					isMilestone: false,
+				},
+				{
+					filePath: "Custom.md",
+					fileName: "Custom task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 4),
+					endDate: toUtcDate(2026, 11, 8),
+					progress: 10,
+					status: "In progress",
+					priority: "Blocker",
+					owner: "Jordan",
+					isMilestone: false,
+				},
+				{
+					filePath: "None.md",
+					fileName: "No priority task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 5),
+					endDate: toUtcDate(2026, 11, 9),
+					progress: 0,
+					status: "Planned",
+					priority: "",
+					owner: "",
+					isMilestone: false,
+				},
+			],
+		};
+
+		const layout = buildGanttLayout(dataset, {
+			scale: "week",
+			locale: "es",
+			highlightOverdue: false,
+			today: toUtcDate(2026, 11, 10)!,
+		});
+		expect(layout.bars.map((b) => b.priorityTone)).toEqual(["high", "medium", "low", "custom", ""]);
+		expect(layout.bars.map((b) => b.priority)).toEqual(["Alta", "Medium", "Baja", "Blocker", ""]);
+		expect(layout.bars.map((b) => b.owner)).toEqual(["Lucía & Co <Dev>", "Alex", "", "Jordan", ""]);
+
+		const svg = buildGanttSvgString(layout, "es", "slate", "Prioridades");
+		expect(svg).toContain('<circle cx="14"');
+		expect(svg).toContain('fill="#ef4444"');
+		expect(svg).toContain('fill="#f59e0b"');
+		expect(svg).toContain('fill="#94a3b8"');
+		expect(svg).toContain('fill="#6366f1"');
+		expect(svg).toContain("Alta · Lucía &amp; Co &lt;Dev&gt;");
+		expect(svg).not.toContain("<Dev>");
+	});
 });

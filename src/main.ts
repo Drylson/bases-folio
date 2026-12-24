@@ -17,6 +17,7 @@ import {
 import { formatIsoDate, parseFlexibleDate, parseProgress } from "./gantt/date-parser";
 import {
 	computeFrontmatterSyncPatch,
+	isRawProgressOutOfRange,
 	type NoteScheduleSnapshot,
 } from "./gantt/frontmatter-sync";
 import { BasesFolioSettingTab } from "./settings/settings-tab";
@@ -116,6 +117,18 @@ export default class BasesFolioPlugin extends Plugin {
 						key: "progressProp",
 						displayName: t(locale, "viewOptProgress"),
 						default: "note.progress",
+					},
+					{
+						type: "property",
+						key: "priorityProp",
+						displayName: t(locale, "viewOptPriority"),
+						default: "note.priority",
+					},
+					{
+						type: "property",
+						key: "ownerProp",
+						displayName: t(locale, "viewOptOwner"),
+						default: "note.owner",
 					},
 					{
 						type: "dropdown",
@@ -304,6 +317,7 @@ export default class BasesFolioPlugin extends Plugin {
 			prevEntry ? prevEntry.snapshot : null,
 			current,
 			this.getLocale(),
+			{ rawProgressOutOfRange: isRawProgressOutOfRange(frontmatter[schema.progressKey]) },
 		);
 
 		this.trackedNotes.set(file.path, {

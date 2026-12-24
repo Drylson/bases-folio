@@ -355,6 +355,7 @@ export interface EditScheduleValues {
 	status: string;
 	progress: number | null;
 	priority?: string;
+	owner?: string;
 }
 
 export interface EditScheduleUpdated {
@@ -363,11 +364,13 @@ export interface EditScheduleUpdated {
 	status: string;
 	progress: number;
 	priority: string;
+	owner: string;
 }
 
 export class EditScheduleModal extends Modal {
 	private locale: ResolvedLocale;
 	private itemName: string;
+	private ownerValue: string;
 	private state: ScheduleFieldsState;
 	private onSave: (updated: EditScheduleUpdated) => Promise<void>;
 	private onRequestDelete?: () => void;
@@ -383,6 +386,7 @@ export class EditScheduleModal extends Modal {
 		super(app);
 		this.locale = locale;
 		this.itemName = itemName;
+		this.ownerValue = (initial.owner ?? "").trim();
 
 		const resolvedStatus = resolveInitialStatusAndProgress(initial.status, initial.progress);
 		const resolvedPriority = resolveInitialPriority(initial.priority ?? "");
@@ -406,6 +410,16 @@ export class EditScheduleModal extends Modal {
 
 		this.setTitle(`${t(this.locale, "editModalTitle")} — ${this.itemName}`);
 		renderScheduleFields(contentEl, this.locale, this.state);
+
+		new Setting(contentEl)
+			.setName(t(this.locale, "createOwnerLabel"))
+			.addText((text) => {
+				text.setPlaceholder(t(this.locale, "createOwnerPlaceholder"))
+					.setValue(this.ownerValue)
+					.onChange((val) => {
+						this.ownerValue = val;
+					});
+			});
 
 		const actions = contentEl.createDiv({
 			cls: this.onRequestDelete ? "bf-modal-actions bf-modal-actions-split" : "bf-modal-actions",
@@ -460,6 +474,7 @@ export class EditScheduleModal extends Modal {
 		await this.onSave({
 			...normalized.value,
 			priority: resolvePriorityForSave(this.state.priorityKey, this.state.customPriority, this.locale),
+			owner: this.ownerValue.trim(),
 		});
 		this.close();
 	}

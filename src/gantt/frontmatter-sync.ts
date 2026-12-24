@@ -32,6 +32,34 @@ import {
 	syncStatusForProgressChange,
 } from "./schedule-validation";
 
+export interface FrontmatterSyncOptions {
+	rawProgressOutOfRange?: boolean;
+}
+
+/**
+ * Checks whether a raw frontmatter progress value falls outside [0, 100]
+ * before `parseProgress` clamps it, so out-of-range Table edits get rewritten.
+ */
+export function isRawProgressOutOfRange(raw: unknown): boolean {
+	if (typeof raw === "number") {
+		return Number.isFinite(raw) && (raw < 0 || raw > 100);
+	}
+	if (typeof raw === "string") {
+		const trimmed = raw.trim();
+		if (!trimmed) {
+			return false;
+		}
+		const hadPercent = trimmed.endsWith("%");
+		const cleaned = (hadPercent ? trimmed.slice(0, -1) : trimmed).replace(",", ".");
+		if (!/^[-+]?\d*(?:\.\d+)?$/.test(cleaned) || cleaned === "" || cleaned === "." || cleaned === "-" || cleaned === "+") {
+			return false;
+		}
+		const parsed = Number(cleaned);
+		return Number.isFinite(parsed) && (parsed < 0 || parsed > 100);
+	}
+	return false;
+}
+
 export function snapshotsEqual(a: NoteScheduleSnapshot, b: NoteScheduleSnapshot): boolean {
 	return (
 		a.startDate === b.startDate &&
@@ -49,8 +77,10 @@ export function computeFrontmatterSyncPatch(
 	prev: NoteScheduleSnapshot | null,
 	current: NoteScheduleSnapshot,
 	fallbackLocale: ResolvedLocale,
+	options?: FrontmatterSyncOptions,
 ): FrontmatterSyncResult {
-	if (prev && snapshotsEqual(prev, current)) {
+	const rawProgressOutOfRange = Boolean(options?.rawProgressOutOfRange);
+	if (!rawProgressOutOfRange && prev && snapshotsEqual(prev, current)) {
 		return {
 			hasChanges: false,
 			patch: {},
@@ -122,6 +152,10 @@ export function computeFrontmatterSyncPatch(
 		} else if (current.progress !== null && clampProgress(current.progress) !== current.progress) {
 			patch.progress = clampProgress(current.progress);
 		}
+	}
+
+	if (rawProgressOutOfRange && current.progress !== null) {
+		patch.progress = clampProgress(current.progress);
 	}
 
 	const nextSnapshot: NoteScheduleSnapshot = {

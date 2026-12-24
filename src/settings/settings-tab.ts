@@ -2,6 +2,7 @@ import {
 	App,
 	Notice,
 	PluginSettingTab,
+	requireApiVersion,
 	Setting,
 	type SettingDefinitionItem,
 } from "obsidian";
@@ -65,6 +66,14 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 		}
 	}
 
+	private refreshSettingsTab(): void {
+		if (requireApiVersion("1.13.0")) {
+			this.update();
+		} else {
+			this.renderLegacySettings();
+		}
+	}
+
 	override async setControlValue(key: string, value: unknown): Promise<void> {
 		const settings = this.plugin.settings;
 		switch (key) {
@@ -72,7 +81,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				settings.language = (typeof value === "string" ? value : "auto") as PluginLanguage;
 				await this.plugin.saveSettings();
 				this.plugin.refreshActiveViews();
-				this.update();
+				this.refreshSettingsTab();
 				return;
 			case "exportFolder":
 				settings.exportFolder = (typeof value === "string" ? value.trim() : "") || "Exports/Bases Folio";
@@ -171,7 +180,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 									btn.setButtonText(t(locale, "settingLicenseRemove")).onClick(async () => {
 										await this.plugin.clearLicenseKey();
 										new Notice(t(locale, "licenseNoticeRemoved"));
-										this.update();
+										this.refreshSettingsTab();
 									});
 								});
 							} else {
@@ -208,7 +217,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 												new Notice(
 													t(locale, "licenseNoticeActivated", { id: result.payload.i }),
 												);
-												this.update();
+												this.refreshSettingsTab();
 											} else {
 												new Notice(t(locale, mapLicenseErrorKey(result.errorCode)));
 											}

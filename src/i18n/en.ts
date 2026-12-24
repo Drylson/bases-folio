@@ -5,6 +5,8 @@ export const enMessages = {
 	viewOptEndDate: "End date property",
 	viewOptStatus: "Status property",
 	viewOptProgress: "Progress property",
+	viewOptPriority: "Priority property",
+	viewOptOwner: "Owner property",
 	viewOptZoom: "Zoom scale",
 	viewOptHighlightOverdue: "Highlight overdue items",
 	zoomDay: "Day",
@@ -48,6 +50,7 @@ export const enMessages = {
 	legendPlanned: "Planned",
 	legendBlocked: "Blocked",
 	legendOverdue: "Overdue",
+	legendPriorityLabel: "Priority",
 
 	// Status labels
 	statusDone: "Done",

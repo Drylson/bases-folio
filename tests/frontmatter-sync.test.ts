@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { computeFrontmatterSyncPatch, type NoteScheduleSnapshot } from "../src/gantt/frontmatter-sync";
+import {
+	computeFrontmatterSyncPatch,
+	isRawProgressOutOfRange,
+	type NoteScheduleSnapshot,
+} from "../src/gantt/frontmatter-sync";
 
 function snap(partial: Partial<NoteScheduleSnapshot> = {}): NoteScheduleSnapshot {
 	return {
@@ -80,5 +84,43 @@ describe("frontmatter auto-sync for Table view and note edits", () => {
 		expect(res.hasChanges).toBe(true);
 		expect(res.dateAdjusted).toBe(true);
 		expect(res.patch).toEqual({ endDate: "2026-12-20", progress: 100 });
+	});
+
+	it("detects out-of-range raw progress values and forces clamped YAML writeback", () => {
+		expect(isRawProgressOutOfRange(150)).toBe(true);
+		expect(isRawProgressOutOfRange(-10)).toBe(true);
+		expect(isRawProgressOutOfRange("120%")).toBe(true);
+		expect(isRawProgressOutOfRange(0)).toBe(false);
+		expect(isRawProgressOutOfRange(50)).toBe(false);
+		expect(isRawProgressOutOfRange(100)).toBe(false);
+		expect(isRawProgressOutOfRange(0.5)).toBe(false);
+		expect(isRawProgressOutOfRange("abc")).toBe(false);
+
+		const activeHigh = computeFrontmatterSyncPatch(
+			snap({ status: "In progress", progress: 50 }),
+			snap({ status: "In progress", progress: 100 }),
+			"en",
+			{ rawProgressOutOfRange: true },
+		);
+		expect(activeHigh.hasChanges).toBe(true);
+		expect(activeHigh.patch).toEqual({ progress: 100, status: "Done" });
+
+		const alreadyDoneHigh = computeFrontmatterSyncPatch(
+			snap({ status: "Done", progress: 100 }),
+			snap({ status: "Done", progress: 100 }),
+			"en",
+			{ rawProgressOutOfRange: true },
+		);
+		expect(alreadyDoneHigh.hasChanges).toBe(true);
+		expect(alreadyDoneHigh.patch).toEqual({ progress: 100 });
+
+		const activeNeg = computeFrontmatterSyncPatch(
+			snap({ status: "In progress", progress: 50 }),
+			snap({ status: "In progress", progress: 0 }),
+			"en",
+			{ rawProgressOutOfRange: true },
+		);
+		expect(activeNeg.hasChanges).toBe(true);
+		expect(activeNeg.patch).toEqual({ progress: 0, status: "Planned" });
 	});
 });

@@ -6,6 +6,7 @@ export type PdfPageSize = "a4" | "letter";
 export type PdfOrientation = "landscape" | "portrait";
 export type ExportFormat = "csv" | "markdown" | "pdf" | "xlsx" | "html" | "svg";
 export type StatusTone = "done" | "in-progress" | "blocked" | "overdue" | "planned";
+export type PriorityTone = "high" | "medium" | "low" | "custom" | "";
 
 export interface BasesFolioSettings {
 	language: PluginLanguage;
@@ -57,6 +58,7 @@ export interface NormalizedRow {
 	progress: number | null;
 	status: string;
 	priority?: string;
+	owner?: string;
 	isMilestone: boolean;
 }
 
@@ -71,6 +73,8 @@ export interface NormalizedDataset {
 	endDateProp?: string | null;
 	statusProp?: string | null;
 	progressProp?: string | null;
+	priorityProp?: string | null;
+	ownerProp?: string | null;
 }
 
 export interface ReportExportOptions {
@@ -105,6 +109,9 @@ export interface GanttBar {
 	groupKey: string;
 	status: string;
 	statusTone: StatusTone;
+	priority?: string;
+	priorityTone?: PriorityTone;
+	owner?: string;
 	startDate: Date;
 	endDate: Date;
 	durationDays: number;

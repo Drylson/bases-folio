@@ -1,4 +1,4 @@
-import type { GanttBar, GanttLayout, ReportTheme, ResolvedLocale, StatusTone } from "../types";
+import type { GanttBar, GanttLayout, PriorityTone, ReportTheme, ResolvedLocale, StatusTone } from "../types";
 import { t } from "../i18n";
 import { formatIsoDate } from "./date-parser";
 
@@ -99,6 +99,32 @@ function buildDiamondPoints(cx: number, cy: number, radius: number): string {
 	return `${cx},${cy - radius} ${cx + radius},${cy} ${cx},${cy + radius} ${cx - radius},${cy}`;
 }
 
+function buildBarTooltip(bar: GanttBar): string {
+	let text = `${bar.label} — ${formatIsoDate(bar.startDate)} → ${formatIsoDate(bar.endDate)} (${bar.progress}%)`;
+	if (bar.priority) {
+		text += ` · ${bar.priority}`;
+	}
+	if (bar.owner) {
+		text += ` · ${bar.owner}`;
+	}
+	return text;
+}
+
+function getPriorityDotHex(tone: PriorityTone): string {
+	switch (tone) {
+		case "high":
+			return "#ef4444";
+		case "medium":
+			return "#f59e0b";
+		case "low":
+			return "#94a3b8";
+		case "custom":
+			return "#6366f1";
+		default:
+			return "";
+	}
+}
+
 /**
  * Generates a self-contained, XML-safe standalone SVG string for export or HTML embedding.
  */
@@ -161,6 +187,9 @@ export function buildGanttSvgString(
 	}
 
 	// Rows and bars
+	const hasAnyPriority = layout.bars.some((b) => Boolean(b.priorityTone));
+	const labelX = hasAnyPriority ? 24 : 12;
+	const labelMaxChars = hasAnyPriority ? 26 : 28;
 	for (let i = 0; i < layout.bars.length; i += 1) {
 		const bar = layout.bars[i];
 		if (!bar) continue;
@@ -170,12 +199,17 @@ export function buildGanttSvgString(
 			parts.push(`<rect x="0" y="${rowTop}" width="${layout.totalWidth}" height="${layout.rowHeight}" fill="${palette.surface}" fill-opacity="0.55" />`);
 		}
 		parts.push(`<line x1="0" y1="${rowBottom}" x2="${layout.totalWidth}" y2="${rowBottom}" stroke="${palette.gridLine}" stroke-width="1" />`);
+		if (bar.priorityTone) {
+			parts.push(
+				`<circle cx="14" cy="${bar.y + 10}" r="3.5" fill="${getPriorityDotHex(bar.priorityTone)}" />`,
+			);
+		}
 		parts.push(
-			`<text x="12" y="${bar.y + 14}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" fill="${palette.text}">${escapeXml(truncateLabel(bar.label, 28))}</text>`,
+			`<text x="${labelX}" y="${bar.y + 14}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" fill="${palette.text}">${escapeXml(truncateLabel(bar.label, labelMaxChars))}</text>`,
 		);
 
 		const colors = palette.tone[bar.statusTone];
-		const tooltipText = `${bar.label} (${formatIsoDate(bar.startDate)} → ${formatIsoDate(bar.endDate)}, ${bar.progress}%)`;
+		const tooltipText = buildBarTooltip(bar);
 
 		if (bar.isMilestone) {
 			const cx = bar.x + 8;
@@ -329,6 +363,9 @@ export function renderGanttSvgToElement(
 	}
 
 	// Bars and row labels
+	const hasAnyPriority = layout.bars.some((b) => Boolean(b.priorityTone));
+	const labelX = hasAnyPriority ? 24 : 12;
+	const labelMaxChars = hasAnyPriority ? 26 : 28;
 	for (let i = 0; i < layout.bars.length; i += 1) {
 		const bar = layout.bars[i];
 		if (!bar) continue;
@@ -360,16 +397,27 @@ export function renderGanttSvgToElement(
 			class: `bf-gantt-bar-group bf-tone-${bar.statusTone}`,
 		});
 
+		if (bar.priorityTone) {
+			rowGroup.appendChild(
+				createSvgEl(doc, "circle", {
+					class: `bf-gantt-priority-dot is-${bar.priorityTone}`,
+					cx: 14,
+					cy: bar.y + 10,
+					r: 3.5,
+				}),
+			);
+		}
+
 		const labelText = createSvgEl(doc, "text", {
 			class: "bf-gantt-row-label",
-			x: 12,
+			x: labelX,
 			y: bar.y + 14,
 		});
-		labelText.textContent = truncateLabel(bar.label, 28);
+		labelText.textContent = truncateLabel(bar.label, labelMaxChars);
 		rowGroup.appendChild(labelText);
 
 		const titleEl = createSvgEl(doc, "title", {});
-		titleEl.textContent = `${bar.label} — ${formatIsoDate(bar.startDate)} → ${formatIsoDate(bar.endDate)} (${bar.progress}%)`;
+		titleEl.textContent = buildBarTooltip(bar);
 		rowGroup.appendChild(titleEl);
 
 		if (bar.isMilestone) {

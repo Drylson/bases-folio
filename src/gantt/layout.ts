@@ -5,6 +5,7 @@ import type {
 	GanttTick,
 	NormalizedDataset,
 	NormalizedRow,
+	PriorityTone,
 	ResolvedLocale,
 	ZoomScale,
 } from "../types";
@@ -16,6 +17,7 @@ import {
 	normalizeToUtcDay,
 	toUtcDate,
 } from "./date-parser";
+import { detectCanonicalPriority } from "./schedule-validation";
 
 const MAX_TIMELINE_ROWS = 250;
 const LABEL_COL_WIDTH = 220;
@@ -378,6 +380,16 @@ export function buildGanttLayout(
 				? 0
 				: Math.round((barWidth * progress) / 100);
 			const y = currentY + Math.round((ROW_HEIGHT - BAR_HEIGHT) / 2);
+			const rawPriority = (item.row.priority ?? "").trim();
+			let priorityTone: PriorityTone = "";
+			if (rawPriority) {
+				const detected = detectCanonicalPriority(rawPriority);
+				priorityTone =
+					detected === "high" || detected === "medium" || detected === "low"
+						? detected
+						: "custom";
+			}
+			const rawOwner = (item.row.owner ?? "").trim();
 
 			bars.push({
 				rowIndex: item.rowIndex,
@@ -386,6 +398,9 @@ export function buildGanttLayout(
 				groupKey: groupLabel,
 				status: item.row.status,
 				statusTone,
+				priority: rawPriority,
+				priorityTone,
+				owner: rawOwner,
 				startDate: item.startDate,
 				endDate: item.endDate,
 				durationDays,

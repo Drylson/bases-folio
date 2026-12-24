@@ -26,7 +26,7 @@ import {
 } from "../types";
 import { t } from "../i18n";
 import { formatIsoDate, parseFlexibleDate, parseProgress } from "../gantt/date-parser";
-import { sanitizeNoteFileName } from "../gantt/schedule-validation";
+import { detectCanonicalPriority, sanitizeNoteFileName } from "../gantt/schedule-validation";
 import type { NoteScheduleSnapshot } from "../gantt/frontmatter-sync";
 import { buildGanttLayout } from "../gantt/layout";
 import { renderGanttSvgToElement } from "../gantt/svg-renderer";
@@ -65,6 +65,7 @@ const DEFAULT_PROP_END = "note.due";
 const DEFAULT_PROP_STATUS = "note.status";
 const DEFAULT_PROP_PROGRESS = "note.progress";
 const DEFAULT_PROP_PRIORITY = "note.priority";
+const DEFAULT_PROP_OWNER = "note.owner";
 
 function extractScalar(raw: unknown): CellScalar {
 	if (raw === null || raw === undefined) {
@@ -158,6 +159,14 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		};
 	}
 
+	private getPriorityKey(): string {
+		return stripPropertyPrefix(this.getConfiguredPropId("priorityProp", DEFAULT_PROP_PRIORITY));
+	}
+
+	private getOwnerKey(): string {
+		return stripPropertyPrefix(this.getConfiguredPropId("ownerProp", DEFAULT_PROP_OWNER));
+	}
+
 	private resolveZoomScale(): ZoomScale {
 		if (this.currentZoomOverride) {
 			if (!isProZoomScale(this.currentZoomOverride) || this.host.isProUnlocked()) {
@@ -202,7 +211,8 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const endProp = this.getConfiguredPropId("endDateProp", DEFAULT_PROP_END);
 		const statusProp = this.getConfiguredPropId("statusProp", DEFAULT_PROP_STATUS);
 		const progressProp = this.getConfiguredPropId("progressProp", DEFAULT_PROP_PROGRESS);
-		const priorityProp = DEFAULT_PROP_PRIORITY as BasesPropertyId;
+		const priorityProp = this.getConfiguredPropId("priorityProp", DEFAULT_PROP_PRIORITY);
+		const ownerProp = this.getConfiguredPropId("ownerProp", DEFAULT_PROP_OWNER);
 
 		const rows: NormalizedRow[] = [];
 		const groupNames: string[] = [];
@@ -233,12 +243,14 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const statusVal = entry.getValue(statusProp);
 			const progressVal = entry.getValue(progressProp);
 			const priorityVal = entry.getValue(priorityProp);
+			const ownerVal = entry.getValue(ownerProp);
 
 			const startDate = parseFlexibleDate(startVal);
 			const endDate = parseFlexibleDate(endVal);
 			const statusStr = safeValueToString(statusVal);
 			const progress = parseProgress(progressVal ? extractScalar(progressVal) : null);
 			const priorityStr = safeValueToString(priorityVal);
+			const ownerStr = safeValueToString(ownerVal);
 
 			const folder = parentFolderPath(entry.file.path);
 			if (folder) {
@@ -265,6 +277,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				progress,
 				status: statusStr,
 				priority: priorityStr,
+				owner: ownerStr,
 				isMilestone: (startDate !== null && endDate === null) || (startDate === null && endDate !== null),
 			});
 		};
@@ -294,6 +307,8 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			endDateProp: endProp,
 			statusProp,
 			progressProp,
+			priorityProp,
+			ownerProp,
 		};
 	}
 
@@ -350,10 +365,10 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			}
 			fmLines.push(`${schema.progressKey}: ${payload.progress}`);
 			if (payload.priority) {
-				fmLines.push(`priority: ${yamlQuoted(payload.priority)}`);
+				fmLines.push(`${this.getPriorityKey()}: ${yamlQuoted(payload.priority)}`);
 			}
 			if (payload.owner) {
-				fmLines.push(`owner: ${yamlQuoted(payload.owner)}`);
+				fmLines.push(`${this.getOwnerKey()}: ${yamlQuoted(payload.owner)}`);
 			}
 
 			const content = `---\n${fmLines.join("\n")}\n---\n\n# ${payload.title}\n`;
@@ -431,6 +446,8 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			return;
 		}
 		const schema = this.getTrackedSchema();
+		const priorityKey = this.getPriorityKey();
+		const ownerKey = this.getOwnerKey();
 
 		new EditScheduleModal(
 			this.app,
@@ -442,6 +459,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				status: row.status,
 				progress: row.progress,
 				priority: row.priority ?? "",
+				owner: row.owner ?? "",
 			},
 			async (updated) => {
 				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
@@ -462,9 +480,14 @@ export class BasesFolioView extends BasesView implements HoverParent {
 					}
 					fm[schema.progressKey] = updated.progress;
 					if (updated.priority) {
-						fm["priority"] = updated.priority;
-					} else if (Object.prototype.hasOwnProperty.call(fm, "priority")) {
-						delete fm["priority"];
+						fm[priorityKey] = updated.priority;
+					} else if (Object.prototype.hasOwnProperty.call(fm, priorityKey)) {
+						delete fm[priorityKey];
+					}
+					if (updated.owner) {
+						fm[ownerKey] = updated.owner;
+					} else if (Object.prototype.hasOwnProperty.call(fm, ownerKey)) {
+						delete fm[ownerKey];
 					}
 				});
 				new Notice(t(locale, "editSaved", { name: row.fileName }));
@@ -636,6 +659,27 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				itemEl.createSpan({ cls: `bf-legend-dot is-${li.cls}` });
 				itemEl.createSpan({ text: li.label });
 			}
+			if (layout.bars.some((b) => b.priorityTone === "high" || b.priorityTone === "medium" || b.priorityTone === "low")) {
+				legend.createSpan({
+					cls: "bf-legend-sep",
+					text: "|",
+					attr: { "aria-hidden": "true" },
+				});
+				legend.createSpan({
+					cls: "bf-legend-group-label",
+					text: `${t(locale, "legendPriorityLabel")}:`,
+				});
+				const priorityLegendItems: Array<{ cls: string; label: string }> = [
+					{ cls: "priority-high", label: t(locale, "priorityHigh") },
+					{ cls: "priority-medium", label: t(locale, "priorityMedium") },
+					{ cls: "priority-low", label: t(locale, "priorityLow") },
+				];
+				for (const pi of priorityLegendItems) {
+					const itemEl = legend.createSpan({ cls: "bf-legend-item" });
+					itemEl.createSpan({ cls: `bf-legend-dot is-${pi.cls}` });
+					itemEl.createSpan({ text: pi.label });
+				}
+			}
 		}
 
 		if (layout.truncatedCount > 0) {
@@ -675,6 +719,29 @@ export class BasesFolioView extends BasesView implements HoverParent {
 					linktext: row.filePath,
 				});
 			});
+
+			const priorityText = (row.priority ?? "").trim();
+			const ownerText = (row.owner ?? "").trim();
+			if (priorityText || ownerText) {
+				const badgesWrap = rowEl.createDiv({ cls: "bf-quick-badges" });
+				if (priorityText) {
+					const detected = detectCanonicalPriority(priorityText);
+					const tone =
+						detected === "high" || detected === "medium" || detected === "low"
+							? detected
+							: "custom";
+					badgesWrap.createSpan({
+						cls: `bf-priority-badge is-${tone}`,
+						text: priorityText,
+					});
+				}
+				if (ownerText) {
+					badgesWrap.createSpan({
+						cls: "bf-owner-badge",
+						text: ownerText,
+					});
+				}
+			}
 
 			const datesText = [formatIsoDate(row.startDate), formatIsoDate(row.endDate)]
 				.filter(Boolean)

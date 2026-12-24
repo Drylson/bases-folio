@@ -7,6 +7,8 @@ export const esMessages: MessageDictionary = {
 	viewOptEndDate: "Propiedad de fecha de vencimiento",
 	viewOptStatus: "Propiedad de estado",
 	viewOptProgress: "Propiedad de progreso",
+	viewOptPriority: "Propiedad de prioridad",
+	viewOptOwner: "Propiedad de responsable",
 	viewOptZoom: "Escala de zoom",
 	viewOptHighlightOverdue: "Resaltar elementos vencidos",
 	zoomDay: "Día",
@@ -50,6 +52,7 @@ export const esMessages: MessageDictionary = {
 	legendPlanned: "Planificado",
 	legendBlocked: "Bloqueado",
 	legendOverdue: "Vencido",
+	legendPriorityLabel: "Prioridad",
 
 	// Status labels
 	statusDone: "Completado",

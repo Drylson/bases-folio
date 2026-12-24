@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { webcrypto } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -134,21 +136,61 @@ describe("offline ECDSA P-256 license verifier", () => {
 		expect((await verifyLicenseKey(foreignKey, pubA)).errorCode).toBe("invalid_signature");
 	});
 
-	it("normalizes whitespace and verifies a real key issued by tools/license-cli.mjs", async () => {
+	it("normalizes whitespace and verifies a key issued by tools/license-cli.mjs", async () => {
 		const cliPath = path.resolve(process.cwd(), "tools/license-cli.mjs");
-		const issued = execFileSync(
-			process.execPath,
-			[cliPath, "sign", "--id", "BF-TEST-0001", "--source", "patreon"],
-			{ encoding: "utf8" },
-		).trim();
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bases-folio-test-"));
+		const tmpPriv = path.join(tmpDir, "private-key.jwk.json");
+		const tmpPub = path.join(tmpDir, "public-key.ts");
 
-		expect(normalizeLicenseInput(` ${issued}\n`)).toBe(issued);
-		const parsed = parseLicenseKey(issued);
-		expect(parsed.ok).toBe(true);
+		try {
+			execFileSync(
+				process.execPath,
+				[cliPath, "keygen", "--out", tmpPriv, "--pub-out", tmpPub],
+				{ encoding: "utf8" },
+			);
+			const issued = execFileSync(
+				process.execPath,
+				[cliPath, "sign", "--id", "BF-TEST-0001", "--source", "patreon", "--key", tmpPriv],
+				{ encoding: "utf8" },
+			).trim();
 
-		const res = await verifyLicenseKey(issued, BASES_FOLIO_PUBLIC_KEY_JWK);
-		expect(res.valid).toBe(true);
-		expect(res.payload?.i).toBe("BF-TEST-0001");
-		expect(res.payload?.p).toBe("bases-folio");
+			expect(normalizeLicenseInput(` ${issued}\n`)).toBe(issued);
+			const parsed = parseLicenseKey(issued);
+			expect(parsed.ok).toBe(true);
+
+			const privJwk = JSON.parse(readFileSync(tmpPriv, "utf8")) as JsonWebKey;
+			const pubJwk: JsonWebKey = {
+				kty: privJwk.kty,
+				crv: privJwk.crv,
+				x: privJwk.x,
+				y: privJwk.y,
+				ext: true,
+				key_ops: ["verify"],
+			};
+			const res = await verifyLicenseKey(issued, pubJwk);
+			expect(res.valid).toBe(true);
+			expect(res.payload?.i).toBe("BF-TEST-0001");
+			expect(res.payload?.p).toBe("bases-folio");
+
+			const verifyOut = execFileSync(
+				process.execPath,
+				[cliPath, "verify", issued, "--pub", tmpPub],
+				{ encoding: "utf8" },
+			);
+			expect(verifyOut).toContain("VALID");
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+
+		const realPrivPath = path.resolve(process.cwd(), "tools/.secrets/private-key.jwk.json");
+		if (existsSync(realPrivPath)) {
+			const realIssued = execFileSync(
+				process.execPath,
+				[cliPath, "sign", "--id", "BF-TEST-REAL", "--source", "patreon"],
+				{ encoding: "utf8" },
+			).trim();
+			const realRes = await verifyLicenseKey(realIssued, BASES_FOLIO_PUBLIC_KEY_JWK);
+			expect(realRes.valid).toBe(true);
+		}
 	});
 });

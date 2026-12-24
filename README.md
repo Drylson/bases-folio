@@ -22,7 +22,7 @@
 
 ### Free vs. Pro
 
-| Feature | Free | Pro ($19 one-time) |
+| Feature | Free | Pro ($19.99 one-time) |
 | :--- | :---: | :---: |
 | Native Obsidian Bases Gantt view (`Week` & `Month` zoom) | Included | Included |
 | Milestone diamonds, status colors, progress bars, Today line | Included | Included |
@@ -41,7 +41,7 @@
 ### Pricing and disclosures (Obsidian Developer Policies)
 
 - **Pricing label:** `Optional payments`
-- **Payment required for Pro features:** Core timeline views, CSV export, Markdown/Mermaid export, and starter templates are free forever. Advanced export formats (PDF, `.xlsx`, HTML, SVG), Day/Quarter zoom, overdue highlighting, and custom branding require a one-time **$19** license key.
+- **Payment required for Pro features:** Core timeline views, CSV export, Markdown/Mermaid export, and starter templates are free forever. Advanced export formats (PDF, `.xlsx`, HTML, SVG), Day/Quarter zoom, overdue highlighting, and custom branding require a one-time **$19.99** license key.
 - **Offline verification & privacy:** License keys (`BF1...`) are cryptographically signed with ECDSA P-256 and verified **entirely offline** on your device using Web Crypto (`crypto.subtle`). **No network requests, no telemetry, no account login, and no vault data ever leaves your device.**
 - **Source code:** Unobfuscated, readable TypeScript released under the MIT License.
 
@@ -96,7 +96,7 @@ npm run build
 
 ### Gratis vs. Pro
 
-| Función | Gratis | Pro ($19 pago único) |
+| Función | Gratis | Pro ($19.99 pago único) |
 | :--- | :---: | :---: |
 | Vista Gantt nativa en Bases (zoom `Semana` y `Mes`) | Incluida | Incluida |
 | Hitos, colores por estado, barras de progreso y línea de Hoy | Incluida | Incluida |

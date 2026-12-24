@@ -1,10 +1,15 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import {
+	DEFAULT_REPORT_SECTIONS,
 	isProFormat,
+	normalizeHexColor,
+	type ColumnDef,
 	type ExportFormat,
 	type PdfOrientation,
 	type PdfPageSize,
 	type ReportExportOptions,
+	type ReportSectionsConfig,
+	type ReportTemplate,
 	type ReportTheme,
 	type ResolvedLocale,
 } from "../types";
@@ -52,11 +57,11 @@ export class ProUpgradeModal extends Modal {
 		});
 
 		const list = contentEl.createEl("ul", { cls: "bf-pro-list" });
+		list.createEl("li", { text: t(this.locale, "proFeaturePlanning") });
+		list.createEl("li", { text: t(this.locale, "proFeatureWorkload") });
 		list.createEl("li", { text: t(this.locale, "proFeaturePdf") });
 		list.createEl("li", { text: t(this.locale, "proFeatureXlsx") });
 		list.createEl("li", { text: t(this.locale, "proFeatureHtml") });
-		list.createEl("li", { text: t(this.locale, "proFeatureSvg") });
-		list.createEl("li", { text: t(this.locale, "proFeatureZoom") });
 
 		contentEl.createEl("p", {
 			cls: "bf-modal-note",
@@ -89,6 +94,83 @@ export class ProUpgradeModal extends Modal {
 	}
 }
 
+export class ConfirmActionModal extends Modal {
+	private titleText: string;
+	private bodyText: string;
+	private bulletLines: string[];
+	private confirmLabel: string;
+	private cancelLabel: string;
+	private destructive: boolean;
+	private onConfirm: () => Promise<void>;
+
+	constructor(
+		app: App,
+		config: {
+			title: string;
+			body: string;
+			bulletLines?: string[];
+			confirmLabel: string;
+			cancelLabel: string;
+			destructive?: boolean;
+			onConfirm: () => Promise<void>;
+		},
+	) {
+		super(app);
+		this.titleText = config.title;
+		this.bodyText = config.body;
+		this.bulletLines = config.bulletLines ?? [];
+		this.confirmLabel = config.confirmLabel;
+		this.cancelLabel = config.cancelLabel;
+		this.destructive = Boolean(config.destructive);
+		this.onConfirm = config.onConfirm;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.addClass("bf-modal");
+
+		this.setTitle(this.titleText);
+		contentEl.createEl("p", {
+			cls: "bf-modal-lead",
+			text: this.bodyText,
+		});
+
+		if (this.bulletLines.length > 0) {
+			const list = contentEl.createEl("ul", { cls: "bf-preview-list" });
+			for (const line of this.bulletLines.slice(0, 12)) {
+				list.createEl("li", { text: line });
+			}
+		}
+
+		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
+		const cancelBtn = actions.createEl("button", {
+			text: this.cancelLabel,
+			attr: { type: "button" },
+		});
+		cancelBtn.addEventListener("click", () => this.close());
+
+		const confirmBtn = actions.createEl("button", {
+			cls: this.destructive ? "mod-warning" : "mod-cta",
+			text: this.confirmLabel,
+			attr: { type: "button" },
+		});
+		confirmBtn.addEventListener("click", () => {
+			this.close();
+			void this.onConfirm();
+		});
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+export interface AvailableTaskOption {
+	filePath: string;
+	fileName: string;
+}
+
 interface ScheduleFieldsState {
 	startDate: string;
 	endDate: string;
@@ -99,17 +181,11 @@ interface ScheduleFieldsState {
 	customPriority: string;
 }
 
-/**
- * Renders the shared schedule editor controls (native date pickers with strict
- * non-inverted clamping, synced status dropdown, slider/stepper/numeric progress,
- * and logically ordered priority dropdown) used by both Edit and Create modals.
- */
 function renderScheduleFields(
 	contentEl: HTMLElement,
 	locale: ResolvedLocale,
 	state: ScheduleFieldsState,
 ): { refreshDateConstraints: () => void } {
-	// Start date picker + clear button
 	const startSetting = new Setting(contentEl)
 		.setName(t(locale, "editStartDateLabel"))
 		.setDesc(t(locale, "editStartDateDesc"));
@@ -125,7 +201,6 @@ function renderScheduleFields(
 		attr: { type: "button" },
 	});
 
-	// End date picker + clear button
 	const endSetting = new Setting(contentEl)
 		.setName(t(locale, "editEndDateLabel"))
 		.setDesc(t(locale, "editEndDateDesc"));
@@ -141,7 +216,6 @@ function renderScheduleFields(
 		attr: { type: "button" },
 	});
 
-	// Inline info banner shown when end date is snapped to prevent end < start
 	const dateInfoEl = contentEl.createDiv({
 		cls: "bf-inline-info bf-hidden",
 		attr: { role: "status" },
@@ -179,21 +253,14 @@ function renderScheduleFields(
 	endInput.addEventListener("change", () => applyDateChange(state.startDate, endInput.value, "end"));
 	endClearBtn.addEventListener("click", () => applyDateChange(state.startDate, "", "end"));
 
-	// Status dropdown (synced with progress)
 	let statusSelectEl: HTMLSelectElement | null = null;
 	let sliderEl: HTMLInputElement | null = null;
 	let numberInputEl: HTMLInputElement | null = null;
 
 	const syncProgressWidgets = () => {
-		if (sliderEl) {
-			sliderEl.value = String(state.progressValue);
-		}
-		if (numberInputEl) {
-			numberInputEl.value = String(state.progressValue);
-		}
-		if (statusSelectEl) {
-			statusSelectEl.value = state.statusKey;
-		}
+		if (sliderEl) sliderEl.value = String(state.progressValue);
+		if (numberInputEl) numberInputEl.value = String(state.progressValue);
+		if (statusSelectEl) statusSelectEl.value = state.statusKey;
 	};
 
 	new Setting(contentEl)
@@ -218,7 +285,6 @@ function renderScheduleFields(
 			statusSelectEl = dropdown.selectEl;
 		});
 
-	// Progress slider + step buttons + exact numeric input (synced with status)
 	const progressSetting = new Setting(contentEl)
 		.setName(t(locale, "editProgressLabel"))
 		.setDesc(t(locale, "editProgressDesc"));
@@ -227,20 +293,13 @@ function renderScheduleFields(
 	const decBtn = progressControl.createEl("button", {
 		cls: "bf-progress-step-btn",
 		text: "−",
-		attr: {
-			type: "button",
-			"aria-label": t(locale, "editProgressDecreaseAria"),
-		},
+		attr: { type: "button", "aria-label": t(locale, "editProgressDecreaseAria") },
 	});
 
 	const slider = progressControl.createEl("input", {
 		cls: "bf-progress-slider",
 		type: "range",
-		attr: {
-			min: "0",
-			max: "100",
-			step: "5",
-		},
+		attr: { min: "0", max: "100", step: "5" },
 	});
 	slider.value = String(state.progressValue);
 	sliderEl = slider;
@@ -248,21 +307,13 @@ function renderScheduleFields(
 	const incBtn = progressControl.createEl("button", {
 		cls: "bf-progress-step-btn",
 		text: "+",
-		attr: {
-			type: "button",
-			"aria-label": t(locale, "editProgressIncreaseAria"),
-		},
+		attr: { type: "button", "aria-label": t(locale, "editProgressIncreaseAria") },
 	});
 
 	const numberInput = progressControl.createEl("input", {
 		cls: "bf-progress-number",
 		type: "number",
-		attr: {
-			min: "0",
-			max: "100",
-			step: "1",
-			inputmode: "numeric",
-		},
+		attr: { min: "0", max: "100", step: "1", inputmode: "numeric" },
 	});
 	numberInput.value = String(state.progressValue);
 	numberInputEl = numberInput;
@@ -273,15 +324,9 @@ function renderScheduleFields(
 		const next = clampProgress(nextRaw);
 		state.progressValue = next;
 		state.statusKey = syncStatusForProgressChange(next, state.statusKey);
-		if (statusSelectEl) {
-			statusSelectEl.value = state.statusKey;
-		}
-		if (sliderEl) {
-			sliderEl.value = String(next);
-		}
-		if (updateNumberBox && numberInputEl) {
-			numberInputEl.value = String(next);
-		}
+		if (statusSelectEl) statusSelectEl.value = state.statusKey;
+		if (sliderEl) sliderEl.value = String(next);
+		if (updateNumberBox && numberInputEl) numberInputEl.value = String(next);
 	};
 
 	decBtn.addEventListener("click", () => applyProgress(state.progressValue - 10));
@@ -290,13 +335,9 @@ function renderScheduleFields(
 
 	numberInput.addEventListener("input", () => {
 		const raw = numberInput.value.trim();
-		if (raw === "") {
-			return;
-		}
+		if (raw === "") return;
 		const parsed = Number(raw);
-		if (!Number.isFinite(parsed)) {
-			return;
-		}
+		if (!Number.isFinite(parsed)) return;
 		applyProgress(parsed, false);
 	});
 
@@ -316,7 +357,6 @@ function renderScheduleFields(
 	numberInput.addEventListener("change", finalizeNumberInput);
 	numberInput.addEventListener("blur", finalizeNumberInput);
 
-	// Priority dropdown in strict logical order: None -> High -> Medium -> Low
 	new Setting(contentEl)
 		.setName(t(locale, "editPriorityLabel"))
 		.addDropdown((dropdown) => {
@@ -335,7 +375,6 @@ function renderScheduleFields(
 			});
 		});
 
-	// Enforce initial constraints cleanly if opened on legacy inverted dates
 	const initialEnforced = enforceDateRange(state.startDate, state.endDate, "end");
 	if (initialEnforced.adjusted) {
 		state.startDate = initialEnforced.startDate;
@@ -349,6 +388,45 @@ function renderScheduleFields(
 	return { refreshDateConstraints: () => refreshDateConstraints(false) };
 }
 
+function renderDependenciesPicker(
+	contentEl: HTMLElement,
+	locale: ResolvedLocale,
+	availableTasks: AvailableTaskOption[],
+	selectedNames: Set<string>,
+): void {
+	const setting = new Setting(contentEl)
+		.setName(t(locale, "editDependsOnLabel"))
+		.setDesc(t(locale, "editDependsOnDesc"));
+	setting.settingEl.addClass("bf-dep-setting");
+
+	const listWrap = contentEl.createDiv({ cls: "bf-dep-picker" });
+	if (availableTasks.length === 0) {
+		listWrap.createDiv({
+			cls: "bf-dep-empty",
+			text: t(locale, "editDependsOnEmpty"),
+		});
+		return;
+	}
+
+	for (const task of availableTasks) {
+		const row = listWrap.createEl("label", { cls: "bf-dep-item" });
+		const checkbox = row.createEl("input", { type: "checkbox" });
+		const isChecked =
+			selectedNames.has(task.fileName) ||
+			selectedNames.has(task.filePath);
+		checkbox.checked = isChecked;
+		row.createSpan({ text: task.fileName });
+		checkbox.addEventListener("change", () => {
+			if (checkbox.checked) {
+				selectedNames.add(task.fileName);
+			} else {
+				selectedNames.delete(task.fileName);
+				selectedNames.delete(task.filePath);
+			}
+		});
+	}
+}
+
 export interface EditScheduleValues {
 	startDate: string;
 	endDate: string;
@@ -356,6 +434,7 @@ export interface EditScheduleValues {
 	progress: number | null;
 	priority?: string;
 	owner?: string;
+	dependsOn?: string[];
 }
 
 export interface EditScheduleUpdated {
@@ -365,12 +444,15 @@ export interface EditScheduleUpdated {
 	progress: number;
 	priority: string;
 	owner: string;
+	dependsOn: string[];
 }
 
 export class EditScheduleModal extends Modal {
 	private locale: ResolvedLocale;
 	private itemName: string;
 	private ownerValue: string;
+	private selectedDeps: Set<string>;
+	private availableTasks: AvailableTaskOption[];
 	private state: ScheduleFieldsState;
 	private onSave: (updated: EditScheduleUpdated) => Promise<void>;
 	private onRequestDelete?: () => void;
@@ -382,11 +464,14 @@ export class EditScheduleModal extends Modal {
 		initial: EditScheduleValues,
 		onSave: (updated: EditScheduleUpdated) => Promise<void>,
 		onRequestDelete?: () => void,
+		availableTasks: AvailableTaskOption[] = [],
 	) {
 		super(app);
 		this.locale = locale;
 		this.itemName = itemName;
 		this.ownerValue = (initial.owner ?? "").trim();
+		this.selectedDeps = new Set(initial.dependsOn ?? []);
+		this.availableTasks = availableTasks;
 
 		const resolvedStatus = resolveInitialStatusAndProgress(initial.status, initial.progress);
 		const resolvedPriority = resolveInitialPriority(initial.priority ?? "");
@@ -420,6 +505,8 @@ export class EditScheduleModal extends Modal {
 						this.ownerValue = val;
 					});
 			});
+
+		renderDependenciesPicker(contentEl, this.locale, this.availableTasks, this.selectedDeps);
 
 		const actions = contentEl.createDiv({
 			cls: this.onRequestDelete ? "bf-modal-actions bf-modal-actions-split" : "bf-modal-actions",
@@ -475,6 +562,7 @@ export class EditScheduleModal extends Modal {
 			...normalized.value,
 			priority: resolvePriorityForSave(this.state.priorityKey, this.state.customPriority, this.locale),
 			owner: this.ownerValue.trim(),
+			dependsOn: Array.from(this.selectedDeps),
 		});
 		this.close();
 	}
@@ -492,12 +580,15 @@ export interface CreateTaskPayload {
 	progress: number;
 	priority: string;
 	owner: string;
+	dependsOn: string[];
 }
 
 export class CreateTaskModal extends Modal {
 	private locale: ResolvedLocale;
 	private titleValue = "";
 	private ownerValue = "";
+	private selectedDeps = new Set<string>();
+	private availableTasks: AvailableTaskOption[];
 	private state: ScheduleFieldsState;
 	private onCreate: (payload: CreateTaskPayload) => Promise<void>;
 
@@ -505,10 +596,12 @@ export class CreateTaskModal extends Modal {
 		app: App,
 		locale: ResolvedLocale,
 		onCreate: (payload: CreateTaskPayload) => Promise<void>,
+		availableTasks: AvailableTaskOption[] = [],
 	) {
 		super(app);
 		this.locale = locale;
 		this.onCreate = onCreate;
+		this.availableTasks = availableTasks;
 
 		const today = normalizeToUtcDay(new Date());
 		this.state = {
@@ -552,6 +645,8 @@ export class CreateTaskModal extends Modal {
 						this.ownerValue = val;
 					});
 			});
+
+		renderDependenciesPicker(contentEl, this.locale, this.availableTasks, this.selectedDeps);
 
 		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
 		const cancelBtn = actions.createEl("button", {
@@ -600,6 +695,7 @@ export class CreateTaskModal extends Modal {
 			...normalized.value,
 			priority: resolvePriorityForSave(this.state.priorityKey, this.state.customPriority, this.locale),
 			owner: this.ownerValue.trim(),
+			dependsOn: Array.from(this.selectedDeps),
 		});
 		this.close();
 	}
@@ -668,6 +764,7 @@ export interface ExportModalConfig {
 	locale: ResolvedLocale;
 	isPro: boolean;
 	initial: ReportExportOptions;
+	availableColumns: ColumnDef[];
 	onExport: (options: ReportExportOptions) => Promise<void>;
 	onRequirePro: () => void;
 }
@@ -675,15 +772,36 @@ export interface ExportModalConfig {
 export class ExportReportModal extends Modal {
 	private config: ExportModalConfig;
 	private options: ReportExportOptions;
+	private sections: ReportSectionsConfig;
+	private selectedColumnIds: Set<string>;
 
 	constructor(app: App, config: ExportModalConfig) {
 		super(app);
 		this.config = config;
-		this.options = { ...config.initial };
+		const tpl: ReportTemplate = config.initial.template ?? "executive";
+		this.sections = config.initial.sections
+			? { ...config.initial.sections }
+			: { ...DEFAULT_REPORT_SECTIONS[tpl] };
+		this.selectedColumnIds = new Set(
+			config.initial.selectedColumnIds && config.initial.selectedColumnIds.length > 0
+				? config.initial.selectedColumnIds
+				: config.availableColumns.map((c) => c.id),
+		);
+		this.options = { ...config.initial, template: tpl };
 	}
 
 	onOpen(): void {
 		this.renderForm();
+	}
+
+	private listVaultImages(): string[] {
+		const exts = new Set(["png", "jpg", "jpeg", "webp", "svg", "gif"]);
+		return this.app.vault
+			.getFiles()
+			.filter((f) => exts.has(f.extension.toLowerCase()))
+			.map((f) => f.path)
+			.sort()
+			.slice(0, 60);
 	}
 
 	private renderForm(): void {
@@ -703,12 +821,59 @@ export class ExportReportModal extends Modal {
 					.addOption("xlsx", t(locale, "exportFormatXlsx"))
 					.addOption("html", t(locale, "exportFormatHtml"))
 					.addOption("svg", t(locale, "exportFormatSvg"))
+					.addOption("png", t(locale, "exportFormatPng"))
 					.setValue(this.options.format)
 					.onChange((val) => {
 						this.options.format = val as ExportFormat;
 						this.renderForm();
 					});
 			});
+
+		const isDocFormat = this.options.format === "pdf" || this.options.format === "html";
+		const isVisualFormat = isDocFormat || this.options.format === "svg" || this.options.format === "png";
+		const isTableFormat =
+			this.options.format === "csv" ||
+			this.options.format === "markdown" ||
+			this.options.format === "xlsx" ||
+			isDocFormat;
+
+		if (isDocFormat) {
+			new Setting(contentEl)
+				.setName(t(locale, "exportTemplateLabel"))
+				.addDropdown((dropdown) => {
+					dropdown
+						.addOption("executive", t(locale, "templateExecutive"))
+						.addOption("risk-audit", t(locale, "templateRiskAudit"))
+						.addOption("full-roadmap", t(locale, "templateFullRoadmap"))
+						.setValue(this.options.template ?? "executive")
+						.onChange((val) => {
+							const tpl = val as ReportTemplate;
+							this.options.template = tpl;
+							this.sections = { ...DEFAULT_REPORT_SECTIONS[tpl] };
+							this.renderForm();
+						});
+				});
+
+			const secLabel = contentEl.createDiv({ cls: "bf-studio-label", text: t(locale, "exportSectionsLabel") });
+			secLabel.setAttr("role", "heading");
+			const secGrid = contentEl.createDiv({ cls: "bf-studio-grid" });
+			const sectionDefs: Array<{ key: keyof ReportSectionsConfig; label: string }> = [
+				{ key: "includeKpis", label: t(locale, "sectionIncludeKpis") },
+				{ key: "includeGantt", label: t(locale, "sectionIncludeGantt") },
+				{ key: "includeRisks", label: t(locale, "sectionIncludeRisks") },
+				{ key: "includeWorkload", label: t(locale, "sectionIncludeWorkload") },
+				{ key: "includeTable", label: t(locale, "sectionIncludeTable") },
+			];
+			for (const def of sectionDefs) {
+				const item = secGrid.createEl("label", { cls: "bf-dep-item" });
+				const cb = item.createEl("input", { type: "checkbox" });
+				cb.checked = this.sections[def.key];
+				item.createSpan({ text: def.label });
+				cb.addEventListener("change", () => {
+					this.sections[def.key] = cb.checked;
+				});
+			}
+		}
 
 		new Setting(contentEl)
 			.setName(t(locale, "exportTitleLabel"))
@@ -726,7 +891,7 @@ export class ExportReportModal extends Modal {
 				});
 			});
 
-		if (this.options.format === "html" || this.options.format === "svg" || this.options.format === "pdf") {
+		if (isVisualFormat) {
 			new Setting(contentEl)
 				.setName(t(locale, "exportThemeLabel"))
 				.addDropdown((dropdown) => {
@@ -738,6 +903,38 @@ export class ExportReportModal extends Modal {
 						.onChange((val) => {
 							this.options.theme = val as ReportTheme;
 						});
+				});
+
+			if (isPro) {
+				const accentSetting = new Setting(contentEl)
+					.setName(t(locale, "exportAccentLabel"));
+				const colorInput = accentSetting.controlEl.createEl("input", {
+					type: "color",
+					cls: "bf-color-input",
+					value: normalizeHexColor(this.options.accentColor, "#4f46e5"),
+				});
+				colorInput.addEventListener("input", () => {
+					this.options.accentColor = normalizeHexColor(colorInput.value, "#4f46e5");
+				});
+			}
+		}
+
+		if (isDocFormat && isPro) {
+			const images = this.listVaultImages();
+			new Setting(contentEl)
+				.setName(t(locale, "exportLogoLabel"))
+				.addDropdown((dropdown) => {
+					dropdown.addOption("", t(locale, "exportLogoNone"));
+					const current = (this.options.brandLogoPath ?? "").trim();
+					if (current && !images.includes(current)) {
+						dropdown.addOption(current, current);
+					}
+					for (const imgPath of images) {
+						dropdown.addOption(imgPath, imgPath);
+					}
+					dropdown.setValue(current).onChange((val) => {
+						this.options.brandLogoPath = val;
+					});
 				});
 		}
 
@@ -765,6 +962,27 @@ export class ExportReportModal extends Modal {
 							this.options.orientation = val as PdfOrientation;
 						});
 				});
+		}
+
+		if (isTableFormat && this.config.availableColumns.length > 1) {
+			const colLabel = contentEl.createDiv({ cls: "bf-studio-label", text: t(locale, "exportColumnsLabel") });
+			colLabel.setAttr("role", "heading");
+			const colGrid = contentEl.createDiv({ cls: "bf-studio-grid" });
+			for (const col of this.config.availableColumns) {
+				const item = colGrid.createEl("label", { cls: "bf-dep-item" });
+				const cb = item.createEl("input", { type: "checkbox" });
+				cb.checked = this.selectedColumnIds.has(col.id);
+				item.createSpan({ text: col.label });
+				cb.addEventListener("change", () => {
+					if (cb.checked) {
+						this.selectedColumnIds.add(col.id);
+					} else if (this.selectedColumnIds.size > 1) {
+						this.selectedColumnIds.delete(col.id);
+					} else {
+						cb.checked = true;
+					}
+				});
+			}
 		}
 
 		new Setting(contentEl)
@@ -805,15 +1023,23 @@ export class ExportReportModal extends Modal {
 				this.config.onRequirePro();
 				return;
 			}
-			const safeOptions: ReportExportOptions = isPro
-				? this.options
+			const finalOptions: ReportExportOptions = isPro
+				? {
+					...this.options,
+					sections: { ...this.sections },
+					selectedColumnIds: Array.from(this.selectedColumnIds),
+				}
 				: {
 					...this.options,
 					subtitle: "",
 					footer: "",
+					brandLogoPath: "",
+					accentColor: undefined,
+					sections: { ...this.sections },
+					selectedColumnIds: Array.from(this.selectedColumnIds),
 				};
 			this.close();
-			void this.config.onExport(safeOptions);
+			void this.config.onExport(finalOptions);
 		});
 	}
 

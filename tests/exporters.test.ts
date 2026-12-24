@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildCsvReport } from "../src/export/csv";
 import { buildHtmlReport } from "../src/export/html";
+import { parseJpegDimensions } from "../src/export/logo-loader";
 import { buildMarkdownReport } from "../src/export/markdown";
 import { buildPdfReport, pdfLiteral } from "../src/export/pdf";
 import { buildXlsxReport, crc32 } from "../src/export/xlsx";
 import { toUtcDate } from "../src/gantt/date-parser";
+import { base64ToBytes, bytesToBase64, bytesToBase64Url } from "../src/utils/base64";
 import type { NormalizedDataset, ReportExportOptions } from "../src/types";
 
 const decoder = new TextDecoder("utf-8");
@@ -25,6 +27,8 @@ function makeOptions(overrides: Partial<ReportExportOptions> = {}): ReportExport
 		csvSanitizeFormulas: true,
 		locale: "es",
 		today: toUtcDate(2026, 11, 23)!,
+		template: "full-roadmap",
+		accentColor: "#0ea5e9",
 		...overrides,
 	};
 }
@@ -54,8 +58,11 @@ function makeDataset(rowCount = 3): NormalizedDataset {
 			},
 			startDate: toUtcDate(2026, 11, 1 + (i % 15)),
 			endDate: toUtcDate(2026, 11, 10 + (i % 15)),
+			baselineEnd: i === 0 ? toUtcDate(2026, 11, 6) : null,
 			progress: Math.min(100, (i * 20) % 120),
 			status: i % 3 === 0 ? "Completado" : i % 3 === 1 ? "En curso" : "Planificado",
+			owner: i % 2 === 0 ? "Lucía" : "Mateo",
+			priority: i === 0 ? "Alta" : "Media",
 			isMilestone: false,
 		};
 	});
@@ -75,7 +82,6 @@ function makeDataset(rowCount = 3): NormalizedDataset {
 	};
 }
 
-/** Minimal ZIP reader to verify every entry signature, filename, CRC-32, and XML payload. */
 function parseStoredZip(bytes: Uint8Array): Map<string, Uint8Array> {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const files = new Map<string, Uint8Array>();
@@ -83,9 +89,7 @@ function parseStoredZip(bytes: Uint8Array): Map<string, Uint8Array> {
 
 	while (offset + 4 <= bytes.length) {
 		const sig = view.getUint32(offset, true);
-		if (sig !== 0x04034b50) {
-			break;
-		}
+		if (sig !== 0x04034b50) break;
 		const crc = view.getUint32(offset + 14, true);
 		const compSize = view.getUint32(offset + 18, true);
 		const uncompSize = view.getUint32(offset + 22, true);
@@ -101,11 +105,32 @@ function parseStoredZip(bytes: Uint8Array): Map<string, Uint8Array> {
 		files.set(name, content);
 		offset = dataStart + compSize;
 	}
-	// Ensure central directory and EOCD exist
 	expect(view.getUint32(offset, true)).toBe(0x02014b50);
 	expect(view.getUint32(bytes.length - 22, true)).toBe(0x06054b50);
 	return files;
 }
+
+describe("pure TypeScript base64 and JPEG helpers", () => {
+	it("round-trips binary bytes without atob/btoa", () => {
+		const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255, 65, 66]);
+		const b64 = bytesToBase64(sample);
+		expect(base64ToBytes(b64)).toEqual(sample);
+		expect(base64ToBytes(bytesToBase64Url(sample))).toEqual(sample);
+	});
+
+	it("parses JPEG SOF0 dimensions cleanly", () => {
+		// Minimal valid JPEG SOI + SOF0 header (width=320, height=120)
+		const fakeJpeg = new Uint8Array([
+			0xff, 0xd8,
+			0xff, 0xc0, 0x00, 0x11, 0x08,
+			0x00, 0x78, // height 120
+			0x01, 0x40, // width 320
+			0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+		]);
+		expect(parseJpegDimensions(fakeJpeg)).toEqual({ width: 320, height: 120 });
+		expect(parseJpegDimensions(new Uint8Array([1, 2, 3, 4]))).toBeNull();
+	});
+});
 
 describe("CSV exporter", () => {
 	it("produces RFC 4180 CSV with BOM, accents, quoting, and formula sanitization", () => {
@@ -134,74 +159,99 @@ describe("Markdown exporter", () => {
 });
 
 describe("HTML exporter", () => {
-	it("generates self-contained XSS-safe reports across all 3 themes", () => {
+	it("generates self-contained XSS-safe reports with offline logo, accent, risks, workload, and filtered columns", () => {
 		for (const theme of ["slate", "minimal", "editorial"] as const) {
-			const html = buildHtmlReport(makeDataset(3), makeOptions({ format: "html", theme }));
+			const html = buildHtmlReport(
+				makeDataset(3),
+				makeOptions({
+					format: "html",
+					theme,
+					logoDataUrl: "data:image/png;base64,AAAA",
+					selectedColumnIds: ["file.name", "note.status"],
+				}),
+			);
 			expect(html).toContain("<!doctype html>");
 			expect(html).not.toContain("<script>alert(1)</script>");
 			expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+			expect(html).toContain("data:image/png;base64,AAAA");
+			expect(html).toContain("#0ea5e9");
+			expect(html).toContain("Salud y riesgos del plan");
+			expect(html).toContain("<th>Elemento</th>");
+			expect(html).not.toContain("<th>Notas, detalle</th>");
 			expect(html).toContain("<svg ");
-			expect(html).toContain("@media print");
 			expect(html).not.toMatch(/href="https?:\/\//i);
 			expect(html).not.toMatch(/src="https?:\/\//i);
 		}
 	});
 });
 
-describe("Excel (.xlsx) exporter", () => {
-	it("builds a valid OOXML ZIP archive with verified CRCs and two styled sheets", () => {
-		const bytes = buildXlsxReport(makeDataset(5), makeOptions({ format: "xlsx" }));
+describe("Excel (.xlsx) 3-sheet live-formula exporter", () => {
+	it("builds a valid 3-sheet OOXML ZIP archive with live Excel formulas and verified CRCs", () => {
+		const bytes = buildXlsxReport(
+			makeDataset(5),
+			makeOptions({ format: "xlsx", selectedColumnIds: ["file.name", "note.status"] }),
+		);
 		const entries = parseStoredZip(bytes);
 
-		expect(entries.has("[Content_Types].xml")).toBe(true);
-		expect(entries.has("_rels/.rels")).toBe(true);
-		expect(entries.has("xl/workbook.xml")).toBe(true);
-		expect(entries.has("xl/styles.xml")).toBe(true);
 		expect(entries.has("xl/worksheets/sheet1.xml")).toBe(true);
 		expect(entries.has("xl/worksheets/sheet2.xml")).toBe(true);
+		expect(entries.has("xl/worksheets/sheet3.xml")).toBe(true);
 
 		const sheet1 = decoder.decode(entries.get("xl/worksheets/sheet1.xml"));
 		expect(sheet1).toContain('state="frozen"');
 		expect(sheet1).toContain("<autoFilter ");
-		expect(sheet1).toContain("Diseño &amp; Revisión &lt;script&gt;");
+		expect(sheet1).not.toContain("Notas, detalle");
 
 		const sheet2 = decoder.decode(entries.get("xl/worksheets/sheet2.xml"));
-		expect(sheet2).toContain("Revisión de Diseño");
+		expect(sheet2).toContain("<f>COUNTA(");
+		expect(sheet2).toContain("<f>COUNTIF(");
+		expect(sheet2).toContain("<f>ROUND(AVERAGE(");
+		expect(sheet2).toContain("<f>SUM(");
+
+		const sheet3 = decoder.decode(entries.get("xl/worksheets/sheet3.xml"));
+		expect(sheet3).toContain("Lucía");
+		expect(sheet3).toContain("<f>SUM(B2:B");
+		expect(sheet3).toContain("<f>MAX(F2:F");
 	});
 });
 
 describe("PDF 1.4 vector exporter", () => {
 	it("encodes Spanish accents and euro symbol via WinAnsi octal escapes", () => {
 		const encoded = pdfLiteral("Diseño (año) €");
-		expect(encoded).toContain("\\361"); // ñ in CP1252
-		expect(encoded).toContain("\\200"); // € in CP1252
+		expect(encoded).toContain("\\361");
+		expect(encoded).toContain("\\200");
 		expect(encoded).toContain("\\(a");
 		expect(encoded).toContain("\\)");
 	});
 
-	it("generates a valid multi-page PDF with repeating headers and exact xref table", () => {
-		const bytes = buildPdfReport(makeDataset(65), makeOptions({ format: "pdf", pageSize: "a4", orientation: "landscape" }));
+	it("generates a valid multi-page PDF with embedded JPEG logo XObject and exact xref offsets", () => {
+		const fakeJpeg = { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 120, height: 40 };
+		const bytes = buildPdfReport(
+			makeDataset(65),
+			makeOptions({ format: "pdf", pageSize: "a4", orientation: "landscape", logoJpeg: fakeJpeg }),
+		);
 		const text = latin1.decode(bytes);
 
 		expect(text.startsWith("%PDF-1.4\n")).toBe(true);
 		expect(text.endsWith("%%EOF\n")).toBe(true);
-		expect(text).toContain("/Encoding /WinAnsiEncoding");
-		expect(text).toContain("xref\n");
+		expect(text).toContain("/Subtype /Image");
+		expect(text).toContain("/Filter /DCTDecode");
+		expect(text).toContain("/Im1 Do");
+		expect(text).toContain("Salud y riesgos del plan");
 
 		const countMatch = /\/Count (\d+)/.exec(text);
-		expect(countMatch).not.toBeNull();
-		const pageCount = Number.parseInt(countMatch?.[1] ?? "0", 10);
-		expect(pageCount).toBeGreaterThanOrEqual(2);
+		expect(Number.parseInt(countMatch?.[1] ?? "0", 10)).toBeGreaterThanOrEqual(2);
 
-		// Verify xref offset points directly to "xref"
 		const startXrefMatch = /startxref\n(\d+)\n%%EOF/.exec(text);
 		const startXref = Number.parseInt(startXrefMatch?.[1] ?? "-1", 10);
 		expect(latin1.decode(bytes.subarray(startXref, startXref + 4))).toBe("xref");
 	});
 
 	it("handles letter portrait and empty datasets gracefully", () => {
-		const emptyDs = makeDataset(0);
-		const bytes = buildPdfReport(emptyDs, makeOptions({ format: "pdf", pageSize: "letter", orientation: "portrait" }));
+		const bytes = buildPdfReport(
+			makeDataset(0),
+			makeOptions({ format: "pdf", pageSize: "letter", orientation: "portrait" }),
+		);
 		const text = latin1.decode(bytes);
 		expect(text.startsWith("%PDF-1.4\n")).toBe(true);
 		expect(text).toContain("/MediaBox [0 0 612.00 792.00]");

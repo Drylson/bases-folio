@@ -1,12 +1,46 @@
 export type PluginLanguage = "auto" | "en" | "es";
 export type ResolvedLocale = "en" | "es";
-export type ZoomScale = "day" | "week" | "month" | "quarter";
+export type ZoomScale = "day" | "week" | "month" | "quarter" | "year";
 export type ReportTheme = "slate" | "minimal" | "editorial";
 export type PdfPageSize = "a4" | "letter";
 export type PdfOrientation = "landscape" | "portrait";
-export type ExportFormat = "csv" | "markdown" | "pdf" | "xlsx" | "html" | "svg";
+export type ExportFormat = "csv" | "markdown" | "pdf" | "xlsx" | "html" | "svg" | "png";
 export type StatusTone = "done" | "in-progress" | "blocked" | "overdue" | "planned";
 export type PriorityTone = "high" | "medium" | "low" | "custom" | "";
+export type ViewSubTab = "timeline" | "workload" | "insights";
+export type ReportTemplate = "executive" | "risk-audit" | "full-roadmap";
+
+export interface ReportSectionsConfig {
+	includeKpis: boolean;
+	includeGantt: boolean;
+	includeWorkload: boolean;
+	includeRisks: boolean;
+	includeTable: boolean;
+}
+
+export const DEFAULT_REPORT_SECTIONS: Record<ReportTemplate, ReportSectionsConfig> = {
+	executive: {
+		includeKpis: true,
+		includeGantt: true,
+		includeWorkload: false,
+		includeRisks: true,
+		includeTable: true,
+	},
+	"risk-audit": {
+		includeKpis: true,
+		includeGantt: true,
+		includeWorkload: true,
+		includeRisks: true,
+		includeTable: false,
+	},
+	"full-roadmap": {
+		includeKpis: true,
+		includeGantt: true,
+		includeWorkload: true,
+		includeRisks: true,
+		includeTable: true,
+	},
+};
 
 export interface BasesFolioSettings {
 	language: PluginLanguage;
@@ -17,6 +51,10 @@ export interface BasesFolioSettings {
 	brandTitle: string;
 	brandSubtitle: string;
 	brandFooter: string;
+	brandLogoPath: string;
+	brandAccentColor: string;
+	workloadCapacityThreshold: number;
+	showWeekends: boolean;
 	csvIncludeBom: boolean;
 	csvSanitizeFormulas: boolean;
 	autoSyncScheduleFields: boolean;
@@ -33,6 +71,10 @@ export const DEFAULT_SETTINGS: BasesFolioSettings = {
 	brandTitle: "",
 	brandSubtitle: "",
 	brandFooter: "",
+	brandLogoPath: "",
+	brandAccentColor: "#4f46e5",
+	workloadCapacityThreshold: 2,
+	showWeekends: true,
 	csvIncludeBom: true,
 	csvSanitizeFormulas: true,
 	autoSyncScheduleFields: true,
@@ -59,6 +101,9 @@ export interface NormalizedRow {
 	status: string;
 	priority?: string;
 	owner?: string;
+	dependsOn?: string[];
+	baselineStart?: Date | null;
+	baselineEnd?: Date | null;
 	isMilestone: boolean;
 }
 
@@ -75,6 +120,15 @@ export interface NormalizedDataset {
 	progressProp?: string | null;
 	priorityProp?: string | null;
 	ownerProp?: string | null;
+	dependsOnProp?: string | null;
+	baselineStartProp?: string | null;
+	baselineEndProp?: string | null;
+}
+
+export interface PdfJpegImage {
+	bytes: Uint8Array;
+	width: number;
+	height: number;
 }
 
 export interface ReportExportOptions {
@@ -91,6 +145,18 @@ export interface ReportExportOptions {
 	csvSanitizeFormulas: boolean;
 	locale: ResolvedLocale;
 	today?: Date;
+	template?: ReportTemplate;
+	sections?: ReportSectionsConfig;
+	selectedColumnIds?: string[];
+	accentColor?: string;
+	brandLogoPath?: string;
+	logoDataUrl?: string;
+	logoJpeg?: PdfJpegImage | null;
+	showDependencies?: boolean;
+	showCriticalPath?: boolean;
+	showBaseline?: boolean;
+	showWeekends?: boolean;
+	workloadCapacityThreshold?: number;
 }
 
 export interface GanttTick {
@@ -100,6 +166,20 @@ export interface GanttTick {
 	width: number;
 	date: Date;
 	isMajor?: boolean;
+}
+
+export interface GanttWeekendBand {
+	x: number;
+	width: number;
+}
+
+export interface GanttDependencyArrow {
+	fromFilePath: string;
+	toFilePath: string;
+	fromIndex: number;
+	toIndex: number;
+	isConflict: boolean;
+	isCritical: boolean;
 }
 
 export interface GanttBar {
@@ -112,6 +192,14 @@ export interface GanttBar {
 	priority?: string;
 	priorityTone?: PriorityTone;
 	owner?: string;
+	dependsOn?: string[];
+	isCritical?: boolean;
+	slackDays?: number;
+	baselineStart?: Date | null;
+	baselineEnd?: Date | null;
+	baselineX?: number | null;
+	baselineWidth?: number | null;
+	varianceDays?: number | null;
 	startDate: Date;
 	endDate: Date;
 	durationDays: number;
@@ -140,6 +228,7 @@ export interface GanttSummaryKpis {
 
 export interface GanttLayout {
 	scale: ZoomScale;
+	pxPerDay: number;
 	minDate: Date;
 	maxDate: Date;
 	todayDate: Date;
@@ -151,18 +240,38 @@ export interface GanttLayout {
 	totalWidth: number;
 	totalHeight: number;
 	ticks: GanttTick[];
+	weekendBands: GanttWeekendBand[];
+	dependencies: GanttDependencyArrow[];
 	bars: GanttBar[];
 	groupHeaders: Array<{ label: string; y: number; count: number }>;
 	kpis: GanttSummaryKpis;
 	truncatedCount: number;
+	conflictCount: number;
+	criticalCount: number;
+	hasAnyBaseline: boolean;
+	cycles: string[][];
 }
 
 export const BASES_FOLIO_VIEW_TYPE = "bases-folio-timeline";
 
 export function isProFormat(format: ExportFormat): boolean {
-	return format === "pdf" || format === "xlsx" || format === "html" || format === "svg";
+	return format === "pdf" || format === "xlsx" || format === "html" || format === "svg" || format === "png";
 }
 
 export function isProZoomScale(scale: ZoomScale): boolean {
-	return scale === "day" || scale === "quarter";
+	return scale === "day" || scale === "quarter" || scale === "year";
+}
+
+export function normalizeHexColor(input: string | undefined, fallback = "#4f46e5"): string {
+	const raw = (input ?? "").trim();
+	if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+		return raw.toLowerCase();
+	}
+	if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+		const r = raw[1] ?? "4";
+		const g = raw[2] ?? "f";
+		const b = raw[3] ?? "4";
+		return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+	}
+	return fallback;
 }

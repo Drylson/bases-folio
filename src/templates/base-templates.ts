@@ -8,10 +8,13 @@ interface StarterTaskSpec {
 	title: string;
 	startOffset: number;
 	dueOffset: number;
+	baselineStartOffset: number;
+	baselineDueOffset: number;
 	status: string;
 	progress: number;
 	owner: string;
 	priority: string;
+	dependsOn: string[];
 	body: string;
 }
 
@@ -22,56 +25,85 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				filename: "01 Descubrimiento y requisitos.md",
 				title: t(locale, "starterTask1Title"),
 				startOffset: -18,
-				dueOffset: -10,
+				dueOffset: -11,
+				baselineStartOffset: -18,
+				baselineDueOffset: -11,
 				status: "Completado",
 				progress: 100,
 				owner: "Lucía",
 				priority: "Alta",
-				body: "Recopilar entrevistas de usuarios, definir métricas de éxito y priorizar el alcance de la primera versión.",
+				dependsOn: [],
+				body: "Recopilar entrevistas de usuarios, definir métricas de éxito y priorizar el alcance.",
 			},
 			{
 				filename: "02 Diseño de arquitectura.md",
 				title: t(locale, "starterTask2Title"),
-				startOffset: -11,
-				dueOffset: -3,
+				startOffset: -10,
+				dueOffset: -4,
+				baselineStartOffset: -10,
+				baselineDueOffset: -5,
 				status: "Completado",
 				progress: 100,
 				owner: "Mateo",
 				priority: "Alta",
+				dependsOn: ["01 Descubrimiento y requisitos"],
 				body: "Esquema técnico, modelo de datos en frontmatter y estrategia de exportación local.",
 			},
 			{
 				filename: "03 Desarrollo principal.md",
 				title: t(locale, "starterTask3Title"),
-				startOffset: -5,
-				dueOffset: 10,
+				startOffset: -3,
+				dueOffset: 8,
+				baselineStartOffset: -4,
+				baselineDueOffset: 4,
 				status: "En curso",
 				progress: 65,
 				owner: "Lucía",
 				priority: "Alta",
-				body: "Implementar vista de cronograma interactiva y generación de informes CSV, Markdown, PDF y Excel.",
+				dependsOn: ["02 Diseño de arquitectura"],
+				body: "Implementar vista de cronograma interactiva con dependencias, ruta crítica y línea base.",
 			},
 			{
-				filename: "04 Hito de lanzamiento.md",
+				filename: "04 Revisión de diseño con cliente.md",
 				title: t(locale, "starterTask4Title"),
+				startOffset: 0,
+				dueOffset: 6,
+				baselineStartOffset: 0,
+				baselineDueOffset: 6,
+				status: "En curso",
+				progress: 40,
+				owner: "Lucía",
+				priority: "Media",
+				dependsOn: ["02 Diseño de arquitectura"],
+				body: "Validar el diseño visual y los informes ejecutivos PDF/Excel junto con el cliente.",
+			},
+			{
+				filename: "05 Auditoría QA y rendimiento.md",
+				title: t(locale, "starterTask5Title"),
+				startOffset: 4,
+				dueOffset: 12,
+				baselineStartOffset: 5,
+				baselineDueOffset: 12,
+				status: "Planificado",
+				progress: 0,
+				owner: "Lucía",
+				priority: "Media",
+				dependsOn: ["03 Desarrollo principal", "04 Revisión de diseño con cliente"],
+				body: "Ejecutar pruebas de regresión en escritorio y móvil antes del lanzamiento (incluye solape intencional para probar Cascada).",
+			},
+			{
+				filename: "06 Hito de lanzamiento.md",
+				title: t(locale, "starterTask6Title"),
 				startOffset: 14,
 				dueOffset: 14,
+				baselineStartOffset: 13,
+				baselineDueOffset: 13,
 				status: "Planificado",
 				progress: 0,
 				owner: "Equipo",
-				priority: "Media",
-				body: "Publicar la versión 1.0 y compartir la guía rápida de instalación.",
-			},
-			{
-				filename: "05 Revisión posterior.md",
-				title: t(locale, "starterTask5Title"),
-				startOffset: 15,
-				dueOffset: 24,
-				status: "Planificado",
-				progress: 0,
-				owner: "Mateo",
-				priority: "Baja",
-				body: "Revisar comentarios reales de usuarios y planificar mejoras de la versión 1.1.",
+				priority: "Alta",
+				dependsOn: ["05 Auditoría QA y rendimiento"],
+				body: "Publicar la versión 2.0 y compartir el informe ejecutivo final.",
 			},
 		];
 	}
@@ -81,56 +113,85 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			filename: "01 Discovery and requirements.md",
 			title: t(locale, "starterTask1Title"),
 			startOffset: -18,
-			dueOffset: -10,
+			dueOffset: -11,
+			baselineStartOffset: -18,
+			baselineDueOffset: -11,
 			status: "Done",
 			progress: 100,
 			owner: "Alex",
 			priority: "High",
-			body: "Collect user feedback, define success metrics, and lock the v1 scope.",
+			dependsOn: [],
+			body: "Collect user feedback, define success metrics, and lock the project scope.",
 		},
 		{
 			filename: "02 Architecture blueprint.md",
 			title: t(locale, "starterTask2Title"),
-			startOffset: -11,
-			dueOffset: -3,
+			startOffset: -10,
+			dueOffset: -4,
+			baselineStartOffset: -10,
+			baselineDueOffset: -5,
 			status: "Done",
 			progress: 100,
 			owner: "Jordan",
 			priority: "High",
-			body: "Document the frontmatter schema, timeline engine, and offline report architecture.",
+			dependsOn: ["01 Discovery and requirements"],
+			body: "Document the frontmatter schema, CPM engine, and offline report architecture.",
 		},
 		{
 			filename: "03 Core feature build.md",
 			title: t(locale, "starterTask3Title"),
-			startOffset: -5,
-			dueOffset: 10,
+			startOffset: -3,
+			dueOffset: 8,
+			baselineStartOffset: -4,
+			baselineDueOffset: 4,
 			status: "In progress",
 			progress: 65,
 			owner: "Alex",
 			priority: "High",
-			body: "Implement the interactive timeline view and export pipeline for CSV, Markdown, PDF, and Excel.",
+			dependsOn: ["02 Architecture blueprint"],
+			body: "Build the interactive drag-resize timeline, critical path, and baseline tracking.",
 		},
 		{
-			filename: "04 Launch milestone.md",
+			filename: "04 Client design review.md",
 			title: t(locale, "starterTask4Title"),
+			startOffset: 0,
+			dueOffset: 6,
+			baselineStartOffset: 0,
+			baselineDueOffset: 6,
+			status: "In progress",
+			progress: 40,
+			owner: "Alex",
+			priority: "Medium",
+			dependsOn: ["02 Architecture blueprint"],
+			body: "Review branded PDF, HTML, and Excel executive reports with stakeholders.",
+		},
+		{
+			filename: "05 QA and performance audit.md",
+			title: t(locale, "starterTask5Title"),
+			startOffset: 4,
+			dueOffset: 12,
+			baselineStartOffset: 5,
+			baselineDueOffset: 12,
+			status: "Planned",
+			progress: 0,
+			owner: "Alex",
+			priority: "Medium",
+			dependsOn: ["03 Core feature build", "04 Client design review"],
+			body: "Verify desktop and mobile polish (includes an intentional overlap so you can preview 1-click Cascade).",
+		},
+		{
+			filename: "06 Launch milestone.md",
+			title: t(locale, "starterTask6Title"),
 			startOffset: 14,
 			dueOffset: 14,
+			baselineStartOffset: 13,
+			baselineDueOffset: 13,
 			status: "Planned",
 			progress: 0,
 			owner: "Team",
-			priority: "Medium",
-			body: "Publish version 1.0 and share the quick-start guide.",
-		},
-		{
-			filename: "05 Post-launch review.md",
-			title: t(locale, "starterTask5Title"),
-			startOffset: 15,
-			dueOffset: 24,
-			status: "Planned",
-			progress: 0,
-			owner: "Jordan",
-			priority: "Low",
-			body: "Collect early adopter feedback and prioritize the v1.1 roadmap.",
+			priority: "High",
+			dependsOn: ["05 QA and performance audit"],
+			body: "Publish version 2.0 and share the final executive client report.",
 		},
 	];
 }
@@ -150,6 +211,11 @@ views:
     endDateProp: note.due
     statusProp: note.status
     progressProp: note.progress
+    priorityProp: note.priority
+    ownerProp: note.owner
+    dependsOnProp: note.depends_on
+    baselineStartProp: note.baseline_start
+    baselineEndProp: note.baseline_due
     zoomScale: week
     highlightOverdue: true
     order:
@@ -160,6 +226,7 @@ views:
       - note.progress
       - note.owner
       - note.priority
+      - note.depends_on
   - type: table
     name: ${tableName}
     order:
@@ -170,6 +237,7 @@ views:
       - note.progress
       - note.owner
       - note.priority
+      - note.depends_on
 `;
 }
 
@@ -205,15 +273,25 @@ export async function createStarterProjectBase(
 	for (const task of tasks) {
 		const start = formatIsoDate(addUtcDays(today, task.startOffset));
 		const due = formatIsoDate(addUtcDays(today, task.dueOffset));
+		const baseStart = formatIsoDate(addUtcDays(today, task.baselineStartOffset));
+		const baseDue = formatIsoDate(addUtcDays(today, task.baselineDueOffset));
 		const notePath = normalizePath(`${folderPath}/${task.filename}`);
+
+		const depsYaml =
+			task.dependsOn.length > 0
+				? `depends_on:\n${task.dependsOn.map((d) => `  - "[[${d}]]"`).join("\n")}\n`
+				: "";
+
 		const content = `---
 start: ${start}
 due: ${due}
+baseline_start: ${baseStart}
+baseline_due: ${baseDue}
 status: "${task.status}"
 progress: ${task.progress}
 owner: "${task.owner}"
 priority: "${task.priority}"
----
+${depsYaml}---
 
 # ${task.title}
 

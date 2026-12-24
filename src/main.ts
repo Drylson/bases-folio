@@ -2,6 +2,7 @@ import { Notice, Plugin, TFile, type BasesAllOptions } from "obsidian";
 import {
 	BASES_FOLIO_VIEW_TYPE,
 	DEFAULT_SETTINGS,
+	normalizeHexColor,
 	type BasesFolioSettings,
 	type ReportExportOptions,
 	type ResolvedLocale,
@@ -63,12 +64,16 @@ export default class BasesFolioPlugin extends Plugin {
 					getLocale: () => this.getLocale(),
 					isProUnlocked: () => this.isProUnlocked(),
 					getExportFolder: () => this.settings.exportFolder,
+					getShowWeekends: () => this.settings.showWeekends,
+					getWorkloadCapacity: () => this.settings.workloadCapacityThreshold,
+					getAccentColor: () => this.settings.brandAccentColor,
 					getDefaultExportOptions: (baseTitle, baseName, zoomScale, highlightOverdue) =>
 						this.buildDefaultExportOptions(baseTitle, baseName, zoomScale, highlightOverdue),
 					openProModal: () => this.openProModal(),
 					createStarterBase: () => this.runCreateStarterBase(),
 					registerTrackedBaseNotes: (folderPaths, schema, snapshots) =>
 						this.registerTrackedBaseNotes(folderPaths, schema, snapshots),
+					runFrontmatterMutation: (file, mutate) => this.runFrontmatterMutation(file, mutate),
 					onViewDatasetReady: () => {
 						this.lastActiveControllerId = token;
 					},
@@ -83,6 +88,7 @@ export default class BasesFolioPlugin extends Plugin {
 				this.lastActiveControllerId = token;
 
 				view.register(() => {
+					view.cleanup();
 					this.viewControllers.delete(token);
 					if (this.lastActiveControllerId === token) {
 						this.lastActiveControllerId = null;
@@ -131,6 +137,24 @@ export default class BasesFolioPlugin extends Plugin {
 						default: "note.owner",
 					},
 					{
+						type: "property",
+						key: "dependsOnProp",
+						displayName: t(locale, "viewOptDependsOn"),
+						default: "note.depends_on",
+					},
+					{
+						type: "property",
+						key: "baselineStartProp",
+						displayName: t(locale, "viewOptBaselineStart"),
+						default: "note.baseline_start",
+					},
+					{
+						type: "property",
+						key: "baselineEndProp",
+						displayName: t(locale, "viewOptBaselineEnd"),
+						default: "note.baseline_due",
+					},
+					{
 						type: "dropdown",
 						key: "zoomScale",
 						displayName: t(locale, "viewOptZoom"),
@@ -140,6 +164,7 @@ export default class BasesFolioPlugin extends Plugin {
 							week: t(locale, "zoomWeek"),
 							month: t(locale, "zoomMonth"),
 							quarter: `${t(locale, "zoomQuarter")} (${t(locale, "proBadge")})`,
+							year: `${t(locale, "zoomYear")} (${t(locale, "proBadge")})`,
 						},
 					},
 					{
@@ -161,7 +186,6 @@ export default class BasesFolioPlugin extends Plugin {
 			defaultMod: true,
 		});
 
-		// Auto-sync Table view / direct note property edits cleanly without feedback loops
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file, _data, cache) => {
 				if (!this.settings.autoSyncScheduleFields) {
@@ -247,6 +271,18 @@ export default class BasesFolioPlugin extends Plugin {
 		this.lastActiveControllerId = null;
 	}
 
+	private async runFrontmatterMutation(
+		file: TFile,
+		mutate: (fm: Record<string, unknown>) => void,
+	): Promise<void> {
+		this.reconcilingPaths.add(file.path);
+		try {
+			await this.app.fileManager.processFrontMatter(file, mutate);
+		} finally {
+			this.reconcilingPaths.delete(file.path);
+		}
+	}
+
 	private registerTrackedBaseNotes(
 		folderPaths: string[],
 		schema: TrackedFieldSchema,
@@ -293,7 +329,6 @@ export default class BasesFolioPlugin extends Plugin {
 			return;
 		}
 
-		// For newly created notes inside a tracked folder, require at least one schedule property
 		const hasAnyField =
 			Object.prototype.hasOwnProperty.call(frontmatter, schema.startKey) ||
 			Object.prototype.hasOwnProperty.call(frontmatter, schema.endKey) ||
@@ -329,27 +364,22 @@ export default class BasesFolioPlugin extends Plugin {
 			return;
 		}
 
-		this.reconcilingPaths.add(file.path);
-		try {
-			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-				if (result.patch.startDate !== undefined) {
-					fm[schema.startKey] = result.patch.startDate;
-				}
-				if (result.patch.endDate !== undefined) {
-					fm[schema.endKey] = result.patch.endDate;
-				}
-				if (result.patch.status !== undefined) {
-					fm[schema.statusKey] = result.patch.status;
-				}
-				if (result.patch.progress !== undefined) {
-					fm[schema.progressKey] = result.patch.progress;
-				}
-			});
-			if (result.dateAdjusted) {
-				new Notice(t(this.getLocale(), "editDateAdjustedNotice"));
+		await this.runFrontmatterMutation(file, (fm) => {
+			if (result.patch.startDate !== undefined) {
+				fm[schema.startKey] = result.patch.startDate;
 			}
-		} finally {
-			this.reconcilingPaths.delete(file.path);
+			if (result.patch.endDate !== undefined) {
+				fm[schema.endKey] = result.patch.endDate;
+			}
+			if (result.patch.status !== undefined) {
+				fm[schema.statusKey] = result.patch.status;
+			}
+			if (result.patch.progress !== undefined) {
+				fm[schema.progressKey] = result.patch.progress;
+			}
+		});
+		if (result.dateAdjusted) {
+			new Notice(t(this.getLocale(), "editDateAdjustedNotice"));
 		}
 	}
 
@@ -462,6 +492,12 @@ export default class BasesFolioPlugin extends Plugin {
 			csvIncludeBom: this.settings.csvIncludeBom,
 			csvSanitizeFormulas: this.settings.csvSanitizeFormulas,
 			locale: this.getLocale(),
+			template: "executive",
+			accentColor: isPro ? normalizeHexColor(this.settings.brandAccentColor, "#4f46e5") : undefined,
+			brandLogoPath: isPro ? this.settings.brandLogoPath : "",
+			showWeekends: this.settings.showWeekends,
+			showDependencies: true,
+			workloadCapacityThreshold: this.settings.workloadCapacityThreshold,
 		};
 	}
 

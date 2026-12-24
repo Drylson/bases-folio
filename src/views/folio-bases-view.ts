@@ -18,24 +18,42 @@ import {
 	type CellScalar,
 	type ColumnDef,
 	type ExportFormat,
+	type GanttBar,
 	type NormalizedDataset,
 	type NormalizedRow,
 	type ReportExportOptions,
 	type ResolvedLocale,
+	type ViewSubTab,
 	type ZoomScale,
 } from "../types";
 import { t } from "../i18n";
-import { formatIsoDate, parseFlexibleDate, parseProgress } from "../gantt/date-parser";
+import { classifyStatusTone, formatIsoDate, parseFlexibleDate, parseProgress } from "../gantt/date-parser";
+import {
+	computeCascadePlan,
+	parseDependsOnRaw,
+	resolveDependencyGraph,
+} from "../gantt/dependencies";
+import { computeScheduleInsights } from "../gantt/insights";
+import { buildGanttLayout } from "../gantt/layout";
 import { detectCanonicalPriority, sanitizeNoteFileName } from "../gantt/schedule-validation";
 import type { NoteScheduleSnapshot } from "../gantt/frontmatter-sync";
-import { buildGanttLayout } from "../gantt/layout";
-import { renderGanttSvgToElement } from "../gantt/svg-renderer";
+import {
+	renderInteractiveGantt,
+	type InteractiveGanttHandle,
+} from "../gantt/svg-renderer";
+import {
+	ScheduleUndoStack,
+	type FrontmatterMutationRecord,
+} from "../gantt/undo-stack";
+import { computeWorkloadSummary, type WorkloadTaskRef } from "../gantt/workload";
 import { exportReportToVault } from "../export/vault-writer";
 import {
+	ConfirmActionModal,
 	ConfirmDeleteModal,
 	CreateTaskModal,
 	EditScheduleModal,
 	ExportReportModal,
+	type AvailableTaskOption,
 } from "./modals";
 
 export interface TrackedFieldSchema {
@@ -49,6 +67,9 @@ export interface BasesFolioHost {
 	getLocale: () => ResolvedLocale;
 	isProUnlocked: () => boolean;
 	getExportFolder: () => string;
+	getShowWeekends: () => boolean;
+	getWorkloadCapacity: () => number;
+	getAccentColor: () => string;
 	getDefaultExportOptions: (baseTitle: string, baseName: string, zoomScale: ZoomScale, highlightOverdue: boolean) => ReportExportOptions;
 	openProModal: () => void;
 	createStarterBase: () => Promise<void>;
@@ -57,6 +78,7 @@ export interface BasesFolioHost {
 		schema: TrackedFieldSchema,
 		snapshots: Array<{ filePath: string; snapshot: NoteScheduleSnapshot }>,
 	) => void;
+	runFrontmatterMutation: (file: TFile, mutate: (fm: Record<string, unknown>) => void) => Promise<void>;
 	onViewDatasetReady?: (view: BasesFolioView) => void;
 }
 
@@ -66,17 +88,13 @@ const DEFAULT_PROP_STATUS = "note.status";
 const DEFAULT_PROP_PROGRESS = "note.progress";
 const DEFAULT_PROP_PRIORITY = "note.priority";
 const DEFAULT_PROP_OWNER = "note.owner";
+const DEFAULT_PROP_DEPENDS_ON = "note.depends_on";
+const DEFAULT_PROP_BASELINE_START = "note.baseline_start";
+const DEFAULT_PROP_BASELINE_END = "note.baseline_due";
 
 function extractScalar(raw: unknown): CellScalar {
-	if (raw === null || raw === undefined) {
-		return null;
-	}
-	if (typeof raw === "number" || typeof raw === "boolean") {
-		return raw;
-	}
-	if (typeof raw === "string") {
-		return raw;
-	}
+	if (raw === null || raw === undefined) return null;
+	if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "string") return raw;
 	if (typeof raw === "object") {
 		const candidate = raw as { data?: unknown; toString?: () => string };
 		if (typeof candidate.data === "number" || typeof candidate.data === "boolean") {
@@ -90,15 +108,11 @@ function extractScalar(raw: unknown): CellScalar {
 	return null;
 }
 
-function safeValueToString(value: { isTruthy?: () => boolean; toString: () => string } | null): string {
-	if (!value) {
-		return "";
-	}
+function safeValueToString(value: { toString: () => string } | null): string {
+	if (!value) return "";
 	try {
 		const text = value.toString();
-		if (!text || text === "null" || text === "undefined") {
-			return "";
-		}
+		if (!text || text === "null" || text === "undefined") return "";
 		return text;
 	} catch {
 		return "";
@@ -107,8 +121,7 @@ function safeValueToString(value: { isTruthy?: () => boolean; toString: () => st
 
 function stripPropertyPrefix(propId: string): string {
 	try {
-		const parsed = parsePropertyId(propId as BasesPropertyId);
-		return parsed.name;
+		return parsePropertyId(propId as BasesPropertyId).name;
 	} catch {
 		const dotIdx = propId.indexOf(".");
 		return dotIdx >= 0 ? propId.slice(dotIdx + 1) : propId;
@@ -124,12 +137,34 @@ function yamlQuoted(value: string): string {
 	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+function formatVarianceBadge(days: number): string {
+	if (days > 0) return `+${days}d`;
+	if (days < 0) return `${days}d`;
+	return "0d";
+}
+
 export class BasesFolioView extends BasesView implements HoverParent {
 	public readonly type = BASES_FOLIO_VIEW_TYPE;
 	public hoverPopover: HoverPopover | null = null;
 	private containerEl: HTMLElement;
 	private host: BasesFolioHost;
+
 	private currentZoomOverride: ZoomScale | null = null;
+	private activeTab: ViewSubTab = "timeline";
+	private showCriticalPath = false;
+	private showBaseline = false;
+
+	private filterQuery = "";
+	private filterStatus = "";
+	private filterPriority = "";
+	private filterOwner = "";
+
+	private selectedWorkloadCell: { owner: string; period: string; tasks: WorkloadTaskRef[] } | null = null;
+	private undoStack = new ScheduleUndoStack(20);
+	private savedScrollLeft = 0;
+	private activeGanttHandle: InteractiveGanttHandle | null = null;
+	private bodyContainerEl: HTMLElement | null = null;
+	private latestDataset: NormalizedDataset | null = null;
 
 	constructor(controller: QueryController, parentEl: HTMLElement, host: BasesFolioHost) {
 		super(controller);
@@ -137,16 +172,20 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		this.containerEl = parentEl.createDiv({ cls: "bf-view-root" });
 	}
 
+	public cleanup(): void {
+		if (this.activeGanttHandle) {
+			this.activeGanttHandle.cleanup();
+			this.activeGanttHandle = null;
+		}
+		this.undoStack.clear();
+	}
+
 	private getConfiguredPropId(key: string, fallback: string): BasesPropertyId {
 		const configured = this.config.getAsPropertyId(key);
-		if (configured) {
-			return configured;
-		}
+		if (configured) return configured;
 		const available = this.allProperties ?? [];
 		const matched = available.find((p) => p === fallback);
-		if (matched) {
-			return matched;
-		}
+		if (matched) return matched;
 		return fallback as BasesPropertyId;
 	}
 
@@ -167,6 +206,18 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		return stripPropertyPrefix(this.getConfiguredPropId("ownerProp", DEFAULT_PROP_OWNER));
 	}
 
+	private getDependsOnKey(): string {
+		return stripPropertyPrefix(this.getConfiguredPropId("dependsOnProp", DEFAULT_PROP_DEPENDS_ON));
+	}
+
+	private getBaselineStartKey(): string {
+		return stripPropertyPrefix(this.getConfiguredPropId("baselineStartProp", DEFAULT_PROP_BASELINE_START));
+	}
+
+	private getBaselineEndKey(): string {
+		return stripPropertyPrefix(this.getConfiguredPropId("baselineEndProp", DEFAULT_PROP_BASELINE_END));
+	}
+
 	private resolveZoomScale(): ZoomScale {
 		if (this.currentZoomOverride) {
 			if (!isProZoomScale(this.currentZoomOverride) || this.host.isProUnlocked()) {
@@ -175,7 +226,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		}
 		const rawVal = this.config.get("zoomScale");
 		const raw = typeof rawVal === "string" ? rawVal : "week";
-		if (raw === "day" || raw === "week" || raw === "month" || raw === "quarter") {
+		if (raw === "day" || raw === "week" || raw === "month" || raw === "quarter" || raw === "year") {
 			if (isProZoomScale(raw) && !this.host.isProUnlocked()) {
 				return "week";
 			}
@@ -192,9 +243,6 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		return raw === undefined ? true : Boolean(raw);
 	}
 
-	/**
-	 * Extracts a plain detached dataset without retaining references to `this.data` or `BasesEntry`.
-	 */
 	public buildDatasetSnapshot(): NormalizedDataset {
 		const order = this.config.getOrder();
 		const fallbackProps = order.length > 0 ? order : (this.data.properties ?? []);
@@ -213,6 +261,9 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const progressProp = this.getConfiguredPropId("progressProp", DEFAULT_PROP_PROGRESS);
 		const priorityProp = this.getConfiguredPropId("priorityProp", DEFAULT_PROP_PRIORITY);
 		const ownerProp = this.getConfiguredPropId("ownerProp", DEFAULT_PROP_OWNER);
+		const dependsOnProp = this.getConfiguredPropId("dependsOnProp", DEFAULT_PROP_DEPENDS_ON);
+		const baselineStartProp = this.getConfiguredPropId("baselineStartProp", DEFAULT_PROP_BASELINE_START);
+		const baselineEndProp = this.getConfiguredPropId("baselineEndProp", DEFAULT_PROP_BASELINE_END);
 
 		const rows: NormalizedRow[] = [];
 		const groupNames: string[] = [];
@@ -238,24 +289,19 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				rawValues[col.id] = val ? extractScalar(val) : null;
 			}
 
-			const startVal = entry.getValue(startProp);
-			const endVal = entry.getValue(endProp);
-			const statusVal = entry.getValue(statusProp);
+			const startDate = parseFlexibleDate(entry.getValue(startProp));
+			const endDate = parseFlexibleDate(entry.getValue(endProp));
+			const statusStr = safeValueToString(entry.getValue(statusProp));
 			const progressVal = entry.getValue(progressProp);
-			const priorityVal = entry.getValue(priorityProp);
-			const ownerVal = entry.getValue(ownerProp);
-
-			const startDate = parseFlexibleDate(startVal);
-			const endDate = parseFlexibleDate(endVal);
-			const statusStr = safeValueToString(statusVal);
 			const progress = parseProgress(progressVal ? extractScalar(progressVal) : null);
-			const priorityStr = safeValueToString(priorityVal);
-			const ownerStr = safeValueToString(ownerVal);
+			const priorityStr = safeValueToString(entry.getValue(priorityProp));
+			const ownerStr = safeValueToString(entry.getValue(ownerProp));
+			const dependsOn = parseDependsOnRaw(entry.getValue(dependsOnProp));
+			const baselineStart = parseFlexibleDate(entry.getValue(baselineStartProp));
+			const baselineEnd = parseFlexibleDate(entry.getValue(baselineEndProp));
 
 			const folder = parentFolderPath(entry.file.path);
-			if (folder) {
-				folderSet.add(folder);
-			}
+			if (folder) folderSet.add(folder);
 			trackedSnapshots.push({
 				filePath: entry.file.path,
 				snapshot: {
@@ -278,6 +324,9 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				status: statusStr,
 				priority: priorityStr,
 				owner: ownerStr,
+				dependsOn,
+				baselineStart,
+				baselineEnd,
 				isMilestone: (startDate !== null && endDate === null) || (startDate === null && endDate !== null),
 			});
 		};
@@ -309,7 +358,43 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			progressProp,
 			priorityProp,
 			ownerProp,
+			dependsOnProp,
+			baselineStartProp,
+			baselineEndProp,
 		};
+	}
+
+	private applyQuickFilters(dataset: NormalizedDataset): NormalizedDataset {
+		const q = this.filterQuery.trim().toLowerCase();
+		const hasFilter = Boolean(q || this.filterStatus || this.filterPriority || this.filterOwner);
+		if (!hasFilter) {
+			return dataset;
+		}
+		const today = new Date();
+		const filteredRows = dataset.rows.filter((row) => {
+			if (q) {
+				const haystack = `${row.fileName} ${row.owner ?? ""} ${row.priority ?? ""} ${row.status}`.toLowerCase();
+				if (!haystack.includes(q)) return false;
+			}
+			if (this.filterStatus) {
+				const tone = classifyStatusTone(row.status, row.progress, row.endDate, today, this.resolveHighlightOverdue());
+				if (tone !== this.filterStatus) return false;
+			}
+			if (this.filterPriority) {
+				const detected = detectCanonicalPriority(row.priority ?? "");
+				if (detected !== this.filterPriority) return false;
+			}
+			if (this.filterOwner) {
+				const ownerTrim = (row.owner ?? "").trim();
+				if (this.filterOwner === "__unassigned__") {
+					if (ownerTrim !== "") return false;
+				} else if (ownerTrim !== this.filterOwner) {
+					return false;
+				}
+			}
+			return true;
+		});
+		return { ...dataset, rows: filteredRows };
 	}
 
 	private resolveTargetFolder(dataset: NormalizedDataset): string {
@@ -336,45 +421,55 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		return "";
 	}
 
+	private getAvailableTaskOptions(dataset: NormalizedDataset, excludePath?: string): AvailableTaskOption[] {
+		return dataset.rows
+			.filter((r) => r.filePath !== excludePath)
+			.map((r) => ({ filePath: r.filePath, fileName: r.fileName }));
+	}
+
 	public openCreateTaskModal(): void {
 		const locale = this.host.getLocale();
 		const dataset = this.buildDatasetSnapshot();
 		const targetFolder = this.resolveTargetFolder(dataset);
 		const schema = this.getTrackedSchema();
+		const priorityKey = this.getPriorityKey();
+		const ownerKey = this.getOwnerKey();
+		const dependsOnKey = this.getDependsOnKey();
 
-		new CreateTaskModal(this.app, locale, async (payload) => {
-			const safeBase = sanitizeNoteFileName(payload.title);
-			let candidatePath = normalizePath(targetFolder ? `${targetFolder}/${safeBase}.md` : `${safeBase}.md`);
-			let suffix = 2;
-			while (this.app.vault.getAbstractFileByPath(candidatePath)) {
-				candidatePath = normalizePath(
-					targetFolder ? `${targetFolder}/${safeBase} ${suffix}.md` : `${safeBase} ${suffix}.md`,
-				);
-				suffix += 1;
-			}
+		new CreateTaskModal(
+			this.app,
+			locale,
+			async (payload) => {
+				const safeBase = sanitizeNoteFileName(payload.title);
+				let candidatePath = normalizePath(targetFolder ? `${targetFolder}/${safeBase}.md` : `${safeBase}.md`);
+				let suffix = 2;
+				while (this.app.vault.getAbstractFileByPath(candidatePath)) {
+					candidatePath = normalizePath(
+						targetFolder ? `${targetFolder}/${safeBase} ${suffix}.md` : `${safeBase} ${suffix}.md`,
+					);
+					suffix += 1;
+				}
 
-			const fmLines: string[] = [];
-			if (payload.startDate) {
-				fmLines.push(`${schema.startKey}: ${payload.startDate}`);
-			}
-			if (payload.endDate) {
-				fmLines.push(`${schema.endKey}: ${payload.endDate}`);
-			}
-			if (payload.status) {
-				fmLines.push(`${schema.statusKey}: ${yamlQuoted(payload.status)}`);
-			}
-			fmLines.push(`${schema.progressKey}: ${payload.progress}`);
-			if (payload.priority) {
-				fmLines.push(`${this.getPriorityKey()}: ${yamlQuoted(payload.priority)}`);
-			}
-			if (payload.owner) {
-				fmLines.push(`${this.getOwnerKey()}: ${yamlQuoted(payload.owner)}`);
-			}
+				const fmLines: string[] = [];
+				if (payload.startDate) fmLines.push(`${schema.startKey}: ${payload.startDate}`);
+				if (payload.endDate) fmLines.push(`${schema.endKey}: ${payload.endDate}`);
+				if (payload.status) fmLines.push(`${schema.statusKey}: ${yamlQuoted(payload.status)}`);
+				fmLines.push(`${schema.progressKey}: ${payload.progress}`);
+				if (payload.priority) fmLines.push(`${priorityKey}: ${yamlQuoted(payload.priority)}`);
+				if (payload.owner) fmLines.push(`${ownerKey}: ${yamlQuoted(payload.owner)}`);
+				if (payload.dependsOn.length > 0) {
+					fmLines.push(`${dependsOnKey}:`);
+					for (const dep of payload.dependsOn) {
+						fmLines.push(`  - ${yamlQuoted(`[[${dep}]]`)}`);
+					}
+				}
 
-			const content = `---\n${fmLines.join("\n")}\n---\n\n# ${payload.title}\n`;
-			await this.app.vault.create(candidatePath, content);
-			new Notice(t(locale, "createTaskSuccess", { name: payload.title }));
-		}).open();
+				const content = `---\n${fmLines.join("\n")}\n---\n\n# ${payload.title}\n`;
+				await this.app.vault.create(candidatePath, content);
+				new Notice(t(locale, "createTaskSuccess", { name: payload.title }));
+			},
+			this.getAvailableTaskOptions(dataset),
+		).open();
 	}
 
 	private openDeleteTaskModal(row: NormalizedRow): void {
@@ -384,7 +479,6 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			new Notice(t(locale, "editMissingFile"));
 			return;
 		}
-
 		new ConfirmDeleteModal(this.app, locale, row.fileName, async () => {
 			await this.app.fileManager.trashFile(file);
 			new Notice(t(locale, "deleteTaskSuccess", { name: row.fileName }));
@@ -402,6 +496,11 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			scale,
 			highlightOverdue,
 		);
+		defaults.showCriticalPath = this.showCriticalPath;
+		defaults.showBaseline = this.showBaseline;
+		defaults.showDependencies = true;
+		defaults.showWeekends = this.host.getShowWeekends();
+		defaults.workloadCapacityThreshold = this.host.getWorkloadCapacity();
 		if (presetFormat) {
 			defaults.format = presetFormat;
 		}
@@ -410,6 +509,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			locale,
 			isPro: this.host.isProUnlocked(),
 			initial: defaults,
+			availableColumns: dataset.columns,
 			onRequirePro: () => this.host.openProModal(),
 			onExport: async (chosenOptions) => {
 				try {
@@ -438,7 +538,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		}).open();
 	}
 
-	private openEditScheduleModal(row: NormalizedRow): void {
+	private openEditScheduleModal(row: NormalizedRow, dataset: NormalizedDataset): void {
 		const locale = this.host.getLocale();
 		const file = this.app.vault.getFileByPath(row.filePath);
 		if (!(file instanceof TFile)) {
@@ -448,6 +548,11 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const schema = this.getTrackedSchema();
 		const priorityKey = this.getPriorityKey();
 		const ownerKey = this.getOwnerKey();
+		const dependsOnKey = this.getDependsOnKey();
+
+		// Convert resolved dependency paths back to readable task names for pre-checking
+		const rowByPath = new Map(dataset.rows.map((r) => [r.filePath, r.fileName]));
+		const initialDeps = (row.dependsOn ?? []).map((d) => rowByPath.get(d) ?? d);
 
 		new EditScheduleModal(
 			this.app,
@@ -460,40 +565,202 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				progress: row.progress,
 				priority: row.priority ?? "",
 				owner: row.owner ?? "",
+				dependsOn: initialDeps,
 			},
 			async (updated) => {
-				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-					if (updated.startDate) {
-						fm[schema.startKey] = updated.startDate;
-					} else {
-						delete fm[schema.startKey];
-					}
-					if (updated.endDate) {
-						fm[schema.endKey] = updated.endDate;
-					} else {
-						delete fm[schema.endKey];
-					}
-					if (updated.status) {
-						fm[schema.statusKey] = updated.status;
-					} else {
-						delete fm[schema.statusKey];
-					}
+				await this.host.runFrontmatterMutation(file, (fm) => {
+					if (updated.startDate) fm[schema.startKey] = updated.startDate;
+					else delete fm[schema.startKey];
+
+					if (updated.endDate) fm[schema.endKey] = updated.endDate;
+					else delete fm[schema.endKey];
+
+					if (updated.status) fm[schema.statusKey] = updated.status;
+					else delete fm[schema.statusKey];
+
 					fm[schema.progressKey] = updated.progress;
-					if (updated.priority) {
-						fm[priorityKey] = updated.priority;
-					} else if (Object.prototype.hasOwnProperty.call(fm, priorityKey)) {
-						delete fm[priorityKey];
-					}
-					if (updated.owner) {
-						fm[ownerKey] = updated.owner;
-					} else if (Object.prototype.hasOwnProperty.call(fm, ownerKey)) {
-						delete fm[ownerKey];
+
+					if (updated.priority) fm[priorityKey] = updated.priority;
+					else if (Object.prototype.hasOwnProperty.call(fm, priorityKey)) delete fm[priorityKey];
+
+					if (updated.owner) fm[ownerKey] = updated.owner;
+					else if (Object.prototype.hasOwnProperty.call(fm, ownerKey)) delete fm[ownerKey];
+
+					if (updated.dependsOn.length > 0) {
+						fm[dependsOnKey] = updated.dependsOn.map((dep) => `[[${dep}]]`);
+					} else if (Object.prototype.hasOwnProperty.call(fm, dependsOnKey)) {
+						delete fm[dependsOnKey];
 					}
 				});
 				new Notice(t(locale, "editSaved", { name: row.fileName }));
 			},
 			() => this.openDeleteTaskModal(row),
+			this.getAvailableTaskOptions(dataset, row.filePath),
 		).open();
+	}
+
+	private async applyMutations(
+		mutations: FrontmatterMutationRecord[],
+		direction: "before" | "after",
+	): Promise<void> {
+		for (const mut of mutations) {
+			const file = this.app.vault.getFileByPath(mut.filePath);
+			if (!(file instanceof TFile)) continue;
+			const target = direction === "before" ? mut.before : mut.after;
+			await this.host.runFrontmatterMutation(file, (fm) => {
+				for (const [k, v] of Object.entries(target)) {
+					if (v === undefined || v === "") {
+						delete fm[k];
+					} else {
+						fm[k] = v;
+					}
+				}
+			});
+		}
+	}
+
+	private async handleRescheduleBar(bar: GanttBar, nextStartIso: string, nextEndIso: string): Promise<void> {
+		const locale = this.host.getLocale();
+		const file = this.app.vault.getFileByPath(bar.filePath);
+		if (!(file instanceof TFile)) {
+			new Notice(t(locale, "editMissingFile"));
+			return;
+		}
+		const schema = this.getTrackedSchema();
+		const origRow = this.latestDataset?.rows.find((r) => r.filePath === bar.filePath);
+		const rawBeforeStart = origRow ? (formatIsoDate(origRow.startDate) || undefined) : formatIsoDate(bar.startDate);
+		const rawBeforeEnd = origRow ? (formatIsoDate(origRow.endDate) || undefined) : (bar.isMilestone ? undefined : formatIsoDate(bar.endDate));
+
+		const mutation: FrontmatterMutationRecord = {
+			filePath: bar.filePath,
+			before: {
+				[schema.startKey]: rawBeforeStart,
+				[schema.endKey]: rawBeforeEnd,
+			},
+			after: bar.isMilestone
+				? { [schema.startKey]: nextStartIso, [schema.endKey]: nextStartIso }
+				: { [schema.startKey]: nextStartIso, [schema.endKey]: nextEndIso },
+		};
+
+		await this.applyMutations([mutation], "after");
+		this.undoStack.push({
+			label: `${t(locale, "undoActionReschedule")}: ${bar.label}`,
+			mutations: [mutation],
+		});
+		new Notice(t(locale, "rescheduledNotice", { name: bar.label }));
+	}
+
+	private async handleUndo(): Promise<void> {
+		const entry = this.undoStack.popUndo();
+		if (!entry) return;
+		await this.applyMutations(entry.mutations, "before");
+		new Notice(t(this.host.getLocale(), "undoDoneNotice", { label: entry.label }));
+	}
+
+	private async handleRedo(): Promise<void> {
+		const entry = this.undoStack.popRedo();
+		if (!entry) return;
+		await this.applyMutations(entry.mutations, "after");
+		new Notice(t(this.host.getLocale(), "redoDoneNotice", { label: entry.label }));
+	}
+
+	private handleSaveBaseline(dataset: NormalizedDataset): void {
+		const locale = this.host.getLocale();
+		if (!this.host.isProUnlocked()) {
+			this.host.openProModal();
+			return;
+		}
+		const datedRows = dataset.rows.filter((r) => r.startDate || r.endDate);
+		if (datedRows.length === 0) {
+			new Notice(t(locale, "baselineNoneToSave"));
+			return;
+		}
+		const baseStartKey = this.getBaselineStartKey();
+		const baseEndKey = this.getBaselineEndKey();
+		const hasExisting = datedRows.some((r) => r.baselineStart || r.baselineEnd);
+
+		const runSave = async () => {
+			const mutations: FrontmatterMutationRecord[] = [];
+			for (const row of datedRows) {
+				const s = formatIsoDate(row.startDate ?? row.endDate);
+				const e = formatIsoDate(row.endDate ?? row.startDate);
+				mutations.push({
+					filePath: row.filePath,
+					before: {
+						[baseStartKey]: formatIsoDate(row.baselineStart ?? null) || undefined,
+						[baseEndKey]: formatIsoDate(row.baselineEnd ?? null) || undefined,
+					},
+					after: {
+						[baseStartKey]: s,
+						[baseEndKey]: e,
+					},
+				});
+			}
+			await this.applyMutations(mutations, "after");
+			this.undoStack.push({
+				label: t(locale, "undoActionBaseline"),
+				mutations,
+			});
+			this.showBaseline = true;
+			new Notice(t(locale, "baselineSavedNotice", { count: mutations.length }));
+		};
+
+		if (hasExisting) {
+			new ConfirmActionModal(this.app, {
+				title: t(locale, "baselineOverwriteTitle"),
+				body: t(locale, "baselineOverwriteBody", { count: datedRows.length }),
+				confirmLabel: t(locale, "baselineOverwriteConfirm"),
+				cancelLabel: t(locale, "exportCancel"),
+				onConfirm: runSave,
+			}).open();
+		} else {
+			void runSave();
+		}
+	}
+
+	private handleCascade(dataset: NormalizedDataset): void {
+		const locale = this.host.getLocale();
+		if (!this.host.isProUnlocked()) {
+			this.host.openProModal();
+			return;
+		}
+		const graph = resolveDependencyGraph(dataset.rows);
+		const plan = computeCascadePlan(dataset.rows, graph.edges, graph.cyclicPaths);
+		if (plan.length === 0) {
+			new Notice(t(locale, "cascadeNoneNotice"));
+			return;
+		}
+		const schema = this.getTrackedSchema();
+		const previewLines = plan.map(
+			(s) => `${s.fileName}: ${s.oldStart} → ${s.newStart} (+${s.shiftDays}${t(locale, "daysSuffix")})`,
+		);
+
+		new ConfirmActionModal(this.app, {
+			title: t(locale, "cascadeTitle"),
+			body: t(locale, "cascadeBody", { count: plan.length }),
+			bulletLines: previewLines,
+			confirmLabel: t(locale, "cascadeConfirm"),
+			cancelLabel: t(locale, "exportCancel"),
+			onConfirm: async () => {
+				const mutations: FrontmatterMutationRecord[] = plan.map((step) => ({
+					filePath: step.filePath,
+					before: {
+						[schema.startKey]: step.oldStart,
+						[schema.endKey]: step.oldEnd,
+					},
+					after: {
+						[schema.startKey]: step.newStart,
+						[schema.endKey]: step.newEnd,
+					},
+				}));
+				await this.applyMutations(mutations, "after");
+				this.undoStack.push({
+					label: `${t(locale, "undoActionCascade")} (${plan.length})`,
+					mutations,
+				});
+				new Notice(t(locale, "cascadeAppliedNotice", { count: plan.length }));
+			},
+		}).open();
 	}
 
 	public onDataUpdated(): void {
@@ -506,16 +773,20 @@ export class BasesFolioView extends BasesView implements HoverParent {
 	}
 
 	private render(): void {
+		if (this.activeGanttHandle) {
+			this.savedScrollLeft = this.activeGanttHandle.getScrollLeft();
+			this.activeGanttHandle.cleanup();
+			this.activeGanttHandle = null;
+		}
+
 		const locale = this.host.getLocale();
 		const isPro = this.host.isProUnlocked();
-		const dataset = this.buildDatasetSnapshot();
-		const zoomScale = this.resolveZoomScale();
-		const highlightOverdue = this.resolveHighlightOverdue();
+		const fullDataset = this.buildDatasetSnapshot();
+		this.latestDataset = fullDataset;
 
 		this.containerEl.empty();
 
-		// Empty state (no rows at all)
-		if (dataset.rows.length === 0) {
+		if (fullDataset.rows.length === 0) {
 			const emptyEl = this.containerEl.createDiv({ cls: "bf-empty-state" });
 			emptyEl.createEl("h3", { text: t(locale, "emptyTitle") });
 			emptyEl.createEl("p", { text: t(locale, "emptyBody") });
@@ -536,14 +807,468 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			return;
 		}
 
+		const insightsForBadge = computeScheduleInsights(fullDataset, {
+			capacityThreshold: this.host.getWorkloadCapacity(),
+			locale,
+		});
+		const alertCount =
+			insightsForBadge.overdueItems.length +
+			insightsForBadge.conflictEdges.length +
+			insightsForBadge.cycles.length;
+
+		// Sub-view tab bar
+		const tabs = this.containerEl.createDiv({ cls: "bf-tabs" });
+		const tabDefs: Array<{ id: ViewSubTab; label: string; pro?: boolean; badge?: number }> = [
+			{ id: "timeline", label: t(locale, "tabTimeline") },
+			{ id: "workload", label: t(locale, "tabWorkload"), pro: !isPro },
+			{ id: "insights", label: t(locale, "tabInsights"), pro: !isPro, badge: isPro && alertCount > 0 ? alertCount : undefined },
+		];
+		for (const tab of tabDefs) {
+			const btn = tabs.createEl("button", {
+				cls: `bf-tab-btn${this.activeTab === tab.id ? " is-active" : ""}`,
+				attr: { type: "button" },
+			});
+			btn.appendText(tab.label);
+			if (tab.pro) {
+				btn.createSpan({ cls: "bf-tab-badge", text: t(locale, "proBadge") });
+			} else if (tab.badge !== undefined) {
+				btn.createSpan({ cls: "bf-tab-badge is-alert", text: String(tab.badge) });
+			}
+			btn.addEventListener("click", () => {
+				this.activeTab = tab.id;
+				this.renderBody();
+				tabs.querySelectorAll(".bf-tab-btn").forEach((el, idx) => {
+					if (tabDefs[idx]?.id === tab.id) el.addClass("is-active");
+					else el.removeClass("is-active");
+				});
+			});
+		}
+
+		// Quick filter bar (persists across body re-renders so search input keeps focus!)
+		const filterBar = this.containerEl.createDiv({ cls: "bf-filter-bar" });
+		const searchInput = filterBar.createEl("input", {
+			cls: "bf-filter-search",
+			type: "search",
+			value: this.filterQuery,
+			attr: { placeholder: t(locale, "filterSearchPlaceholder") },
+		});
+		searchInput.addEventListener("input", () => {
+			this.filterQuery = searchInput.value;
+			this.renderBody();
+		});
+
+		const statusSel = filterBar.createEl("select", { cls: "bf-filter-select" });
+		const statusOptions: Array<[string, string]> = [
+			["", t(locale, "filterAllStatuses")],
+			["planned", t(locale, "statusPlanned")],
+			["in-progress", t(locale, "statusInProgress")],
+			["blocked", t(locale, "statusBlocked")],
+			["done", t(locale, "statusDone")],
+			...(isPro ? ([["overdue", t(locale, "statusOverdue")]] as Array<[string, string]>) : []),
+		];
+		for (const [val, label] of statusOptions) {
+			const opt = statusSel.createEl("option", { value: val, text: label });
+			if (this.filterStatus === val) opt.selected = true;
+		}
+		statusSel.addEventListener("change", () => {
+			this.filterStatus = statusSel.value;
+			this.renderBody();
+		});
+
+		const prioSel = filterBar.createEl("select", { cls: "bf-filter-select" });
+		for (const [val, label] of [
+			["", t(locale, "filterAllPriorities")],
+			["high", t(locale, "priorityHigh")],
+			["medium", t(locale, "priorityMedium")],
+			["low", t(locale, "priorityLow")],
+		] as const) {
+			const opt = prioSel.createEl("option", { value: val, text: label });
+			if (this.filterPriority === val) opt.selected = true;
+		}
+		prioSel.addEventListener("change", () => {
+			this.filterPriority = prioSel.value;
+			this.renderBody();
+		});
+
+		const ownersSet = new Set<string>();
+		let hasUnassigned = false;
+		for (const r of fullDataset.rows) {
+			const ow = (r.owner ?? "").trim();
+			if (ow) ownersSet.add(ow);
+			else hasUnassigned = true;
+		}
+		const ownerSel = filterBar.createEl("select", { cls: "bf-filter-select" });
+		ownerSel.createEl("option", { value: "", text: t(locale, "filterAllOwners") });
+		for (const ow of Array.from(ownersSet).sort()) {
+			const opt = ownerSel.createEl("option", { value: ow, text: ow });
+			if (this.filterOwner === ow) opt.selected = true;
+		}
+		if (hasUnassigned) {
+			const opt = ownerSel.createEl("option", {
+				value: "__unassigned__",
+				text: t(locale, "workloadUnassigned"),
+			});
+			if (this.filterOwner === "__unassigned__") opt.selected = true;
+		}
+		ownerSel.addEventListener("change", () => {
+			this.filterOwner = ownerSel.value;
+			this.renderBody();
+		});
+
+		const resetBtn = filterBar.createEl("button", {
+			cls: "bf-filter-reset",
+			text: t(locale, "filterReset"),
+			attr: { type: "button" },
+		});
+		resetBtn.addEventListener("click", () => {
+			this.filterQuery = "";
+			this.filterStatus = "";
+			this.filterPriority = "";
+			this.filterOwner = "";
+			searchInput.value = "";
+			statusSel.value = "";
+			prioSel.value = "";
+			ownerSel.value = "";
+			this.renderBody();
+		});
+
+		this.bodyContainerEl = this.containerEl.createDiv({ cls: "bf-body" });
+		this.renderBody();
+	}
+
+	private renderBody(): void {
+		if (!this.bodyContainerEl || !this.latestDataset) return;
+		if (this.activeGanttHandle) {
+			this.savedScrollLeft = this.activeGanttHandle.getScrollLeft();
+			this.activeGanttHandle.cleanup();
+			this.activeGanttHandle = null;
+		}
+
+		const body = this.bodyContainerEl;
+		body.empty();
+
+		const locale = this.host.getLocale();
+		const isPro = this.host.isProUnlocked();
+		const fullDataset = this.latestDataset;
+		const dataset = this.applyQuickFilters(fullDataset);
+
+		if (dataset.rows.length === 0) {
+			const empty = body.createDiv({ cls: "bf-empty-state" });
+			empty.createEl("p", { text: t(locale, "filterNoMatches") });
+			return;
+		}
+
+		if (this.activeTab === "workload") {
+			this.renderWorkloadTab(body, dataset, fullDataset, locale, isPro);
+			return;
+		}
+
+		if (this.activeTab === "insights") {
+			this.renderInsightsTab(body, dataset, fullDataset, locale, isPro);
+			return;
+		}
+
+		this.renderTimelineTab(body, dataset, fullDataset, locale, isPro);
+	}
+
+	private renderProLockedCard(parent: HTMLElement, title: string, bodyText: string, locale: ResolvedLocale): void {
+		const card = parent.createDiv({ cls: "bf-empty-state" });
+		card.createEl("h3", { text: title });
+		card.createEl("p", { text: bodyText });
+		const btn = card.createEl("button", {
+			cls: "mod-cta",
+			text: t(locale, "proGetKeyButton"),
+			attr: { type: "button" },
+		});
+		btn.addEventListener("click", () => this.host.openProModal());
+	}
+
+	private renderWorkloadTab(
+		body: HTMLElement,
+		dataset: NormalizedDataset,
+		fullDataset: NormalizedDataset,
+		locale: ResolvedLocale,
+		isPro: boolean,
+	): void {
+		if (!isPro) {
+			this.renderProLockedCard(
+				body,
+				t(locale, "proLockedWorkloadTitle"),
+				t(locale, "proLockedWorkloadBody"),
+				locale,
+			);
+			return;
+		}
+
+		const summary = computeWorkloadSummary(dataset, {
+			capacityThreshold: this.host.getWorkloadCapacity(),
+			locale,
+		});
+		body.createDiv({
+			cls: "bf-hint-banner",
+			text: t(locale, "workloadCapacityHint", { limit: summary.capacityThreshold }),
+		});
+
+		if (summary.owners.length === 0 || summary.buckets.length === 0) {
+			body.createDiv({ cls: "bf-empty-state", text: t(locale, "workloadEmpty") });
+			return;
+		}
+
+		const wrap = body.createDiv({ cls: "bf-workload-wrap" });
+		const table = wrap.createEl("table", { cls: "bf-workload-table" });
+		const thead = table.createEl("thead");
+		const hr = thead.createEl("tr");
+		hr.createEl("th", { cls: "bf-workload-owner-col", text: t(locale, "createOwnerLabel") });
+		hr.createEl("th", { text: t(locale, "workloadPeak") });
+		for (const bucket of summary.buckets) {
+			const th = hr.createEl("th");
+			th.createDiv({ text: bucket.label });
+			th.createDiv({ cls: "bf-kpi-label", text: bucket.subLabel });
+		}
+
+		const tbody = table.createEl("tbody");
+		for (const owner of summary.owners) {
+			const tr = tbody.createEl("tr");
+			tr.createEl("td", {
+				cls: "bf-workload-owner-col",
+				text: `${owner.owner} (${owner.active}/${owner.total})`,
+			});
+			tr.createEl("td", {
+				text: `${owner.peakLoad}`,
+				attr: { title: owner.overloadedBuckets > 0 ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced") },
+			});
+			owner.cells.forEach((cell, idx) => {
+				const td = tr.createEl("td");
+				const levelCls =
+					cell.peakConcurrent === 0
+						? "is-empty"
+						: cell.isOverloaded
+							? "is-over"
+							: cell.peakConcurrent >= summary.capacityThreshold
+								? "is-full"
+								: "is-light";
+				const btn = td.createEl("button", {
+					cls: `bf-workload-cell-btn ${levelCls}`,
+					text: cell.peakConcurrent > 0 ? String(cell.peakConcurrent) : "—",
+					attr: { type: "button" },
+				});
+				if (cell.tasks.length > 0) {
+					const periodLabel = `${summary.buckets[idx]?.label ?? ""} ${summary.buckets[idx]?.subLabel ?? ""}`.trim();
+					btn.addEventListener("click", () => {
+						this.selectedWorkloadCell = {
+							owner: owner.owner,
+							period: periodLabel,
+							tasks: cell.tasks,
+						};
+						this.renderBody();
+					});
+				}
+			});
+		}
+
+		if (this.selectedWorkloadCell) {
+			const drawer = body.createDiv({ cls: "bf-workload-drawer" });
+			drawer.createEl("strong", {
+				text: t(locale, "workloadCellHeading", {
+					owner: this.selectedWorkloadCell.owner,
+					period: this.selectedWorkloadCell.period,
+					count: this.selectedWorkloadCell.tasks.length,
+				}),
+			});
+			const ul = drawer.createEl("ul", { cls: "bf-insight-list" });
+			for (const task of this.selectedWorkloadCell.tasks) {
+				const li = ul.createEl("li", { cls: "bf-insight-row" });
+				const link = li.createEl("a", { text: task.fileName, href: "#" });
+				link.addEventListener("click", (evt) => {
+					evt.preventDefault();
+					void this.app.workspace.openLinkText(task.filePath, "", Keymap.isModEvent(evt));
+				});
+				li.createSpan({ cls: "bf-quick-meta", text: `${task.startIso} → ${task.endIso}` });
+				const rowObj = fullDataset.rows.find((r) => r.filePath === task.filePath);
+				if (rowObj) {
+					const editBtn = li.createEl("button", {
+						cls: "bf-quick-edit-btn",
+						text: t(locale, "editScheduleButton"),
+						attr: { type: "button" },
+					});
+					editBtn.addEventListener("click", () => this.openEditScheduleModal(rowObj, fullDataset));
+				}
+			}
+		}
+	}
+
+	private renderInsightsTab(
+		body: HTMLElement,
+		dataset: NormalizedDataset,
+		fullDataset: NormalizedDataset,
+		locale: ResolvedLocale,
+		isPro: boolean,
+	): void {
+		if (!isPro) {
+			this.renderProLockedCard(
+				body,
+				t(locale, "proLockedInsightsTitle"),
+				t(locale, "proLockedInsightsBody"),
+				locale,
+			);
+			return;
+		}
+
+		const insights = computeScheduleInsights(dataset, {
+			capacityThreshold: this.host.getWorkloadCapacity(),
+			locale,
+		});
+		const gradeLabel =
+			insights.healthGrade === "good"
+				? t(locale, "insightsGradeGood")
+				: insights.healthGrade === "warn"
+					? t(locale, "insightsGradeWarn")
+					: t(locale, "insightsGradeRisk");
+
+		const hero = body.createDiv({ cls: "bf-insights-hero" });
+		const scoreWrap = hero.createDiv({ cls: "bf-health-score-wrap" });
+		scoreWrap.createDiv({
+			cls: `bf-health-ring is-${insights.healthGrade}`,
+			text: String(insights.healthScore),
+		});
+		const scoreText = scoreWrap.createDiv();
+		scoreText.createEl("strong", { text: `${t(locale, "insightsHealthScore")}: ${gradeLabel}` });
+		scoreText.createDiv({
+			cls: "bf-quick-meta",
+			text: `${t(locale, "insightsDurationLabel")}: ${insights.totalDurationDays}${t(locale, "daysSuffix")} · ${t(locale, "insightsCriticalTitle")}: ${insights.criticalChain.length}`,
+		});
+
+		if (insights.cascadeCount > 0) {
+			const fixBtn = hero.createEl("button", {
+				cls: "mod-cta",
+				text: `${t(locale, "insightsFixCascade")} (${insights.cascadeCount})`,
+				attr: { type: "button" },
+			});
+			fixBtn.addEventListener("click", () => this.handleCascade(dataset));
+		}
+
+		const grid = body.createDiv({ cls: "bf-insights-grid" });
+
+		const makeCard = (
+			title: string,
+			count: number,
+			isAlert: boolean,
+			renderItems: (ul: HTMLUListElement) => void,
+		) => {
+			const card = grid.createDiv({ cls: `bf-insight-card${isAlert && count > 0 ? " is-alert" : ""}` });
+			const head = card.createDiv({ cls: "bf-insight-head" });
+			head.createSpan({ text: title });
+			head.createSpan({ text: String(count) });
+			if (count === 0) {
+				card.createDiv({ cls: "bf-quick-meta", text: t(locale, "insightsAllClear") });
+				return;
+			}
+			const ul = card.createEl("ul", { cls: "bf-insight-list" });
+			renderItems(ul);
+		};
+
+		const addTaskLink = (li: HTMLLIElement, filePath: string, fileName: string, meta: string) => {
+			const a = li.createEl("a", { text: fileName, href: "#" });
+			a.addEventListener("click", (evt) => {
+				evt.preventDefault();
+				void this.app.workspace.openLinkText(filePath, "", Keymap.isModEvent(evt));
+			});
+			li.createSpan({ cls: "bf-quick-meta", text: meta });
+			const rowObj = fullDataset.rows.find((r) => r.filePath === filePath);
+			if (rowObj) {
+				const editBtn = li.createEl("button", {
+					cls: "bf-quick-edit-btn",
+					text: t(locale, "editScheduleButton"),
+					attr: { type: "button" },
+				});
+				editBtn.addEventListener("click", () => this.openEditScheduleModal(rowObj, fullDataset));
+			}
+		};
+
+		makeCard(t(locale, "insightsOverdueTitle"), insights.overdueItems.length, true, (ul) => {
+			for (const item of insights.overdueItems) {
+				addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
+			}
+		});
+
+		makeCard(t(locale, "insightsConflictsTitle"), insights.conflictEdges.length, true, (ul) => {
+			for (const edge of insights.conflictEdges) {
+				const li = ul.createEl("li", { cls: "bf-insight-row" });
+				li.createSpan({ text: `${edge.fromName} → ${edge.toName}` });
+				li.createSpan({ cls: "bf-mini-pill is-slip", text: `${edge.overlapDays}${t(locale, "daysSuffix")}` });
+			}
+		});
+
+		makeCard(t(locale, "insightsCyclesTitle"), insights.cycles.length, true, (ul) => {
+			for (const cyc of insights.cycles) {
+				ul.createEl("li", { text: cyc.join(" → ") });
+			}
+		});
+
+		makeCard(t(locale, "insightsSlippageTitle"), insights.slippedItems.length, true, (ul) => {
+			for (const item of insights.slippedItems) {
+				addTaskLink(
+					ul.createEl("li", { cls: "bf-insight-row" }),
+					item.filePath,
+					item.fileName,
+					`+${item.varianceDays}${t(locale, "daysSuffix")}`,
+				);
+			}
+		});
+
+		makeCard(t(locale, "insightsCriticalTitle"), insights.criticalChain.length, false, (ul) => {
+			for (const item of insights.criticalChain) {
+				addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
+			}
+		});
+
+		makeCard(t(locale, "insightsOverloadTitle"), insights.overloadedOwners.length, true, (ul) => {
+			for (const name of insights.overloadedOwners) {
+				const li = ul.createEl("li", { cls: "bf-insight-row" });
+				li.createSpan({ text: name });
+				li.createSpan({ cls: "bf-mini-pill is-slip", text: t(locale, "workloadOverloaded") });
+			}
+		});
+
+		if (insights.unresolvedDeps.length > 0) {
+			makeCard(t(locale, "insightsUnresolvedTitle"), insights.unresolvedDeps.length, false, (ul) => {
+				for (const item of insights.unresolvedDeps) {
+					ul.createEl("li", { text: `${item.fileName}: [[${item.ref}]]` });
+				}
+			});
+		}
+
+		if (insights.unscheduledItems.length > 0) {
+			makeCard(t(locale, "insightsUnscheduledTitle"), insights.unscheduledItems.length, false, (ul) => {
+				for (const item of insights.unscheduledItems) {
+					addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail || "—");
+				}
+			});
+		}
+	}
+
+	private renderTimelineTab(
+		body: HTMLElement,
+		dataset: NormalizedDataset,
+		fullDataset: NormalizedDataset,
+		locale: ResolvedLocale,
+		isPro: boolean,
+	): void {
+		const zoomScale = this.resolveZoomScale();
+		const highlightOverdue = this.resolveHighlightOverdue();
+		const showWeekends = this.host.getShowWeekends();
+
 		const layout = buildGanttLayout(dataset, {
 			scale: zoomScale,
 			locale,
 			highlightOverdue,
+			showWeekends,
 		});
+		const graph = resolveDependencyGraph(dataset.rows);
+		const cascadePlan = computeCascadePlan(dataset.rows, graph.edges, graph.cyclicPaths);
 
-		// Toolbar
-		const toolbar = this.containerEl.createDiv({ cls: "bf-toolbar" });
+		// Primary toolbar: Zoom + Today + Undo/Redo + Pro Planning controls
+		const toolbar = body.createDiv({ cls: "bf-toolbar" });
 		const zoomGroup = toolbar.createDiv({ cls: "bf-zoom-group" });
 		zoomGroup.createSpan({ cls: "bf-toolbar-label", text: t(locale, "toolbarZoomLabel") });
 
@@ -552,6 +1277,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			{ id: "week", label: t(locale, "zoomWeek") },
 			{ id: "month", label: t(locale, "zoomMonth") },
 			{ id: "quarter", label: t(locale, "zoomQuarter") },
+			{ id: "year", label: t(locale, "zoomYear") },
 		];
 		for (const s of scales) {
 			const locked = isProZoomScale(s.id) && !isPro;
@@ -567,18 +1293,91 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				}
 				this.currentZoomOverride = s.id;
 				this.config.set("zoomScale", s.id);
-				this.render();
+				this.renderBody();
 			});
 		}
 
-		const exportGroup = toolbar.createDiv({ cls: "bf-export-group" });
-		const newTaskBtn = exportGroup.createEl("button", {
+		const planningGroup = toolbar.createDiv({ cls: "bf-planning-group" });
+		const todayBtn = planningGroup.createEl("button", {
+			cls: "bf-tool-btn",
+			text: t(locale, "toolbarToday"),
+			attr: { type: "button" },
+		});
+		todayBtn.addEventListener("click", () => this.activeGanttHandle?.scrollToToday());
+
+		const undoBtn = planningGroup.createEl("button", {
+			cls: "bf-tool-btn",
+			text: t(locale, "toolbarUndo"),
+			attr: { type: "button", title: this.undoStack.peekUndoLabel() ?? "" },
+		});
+		undoBtn.disabled = !this.undoStack.canUndo();
+		undoBtn.addEventListener("click", () => void this.handleUndo());
+
+		const redoBtn = planningGroup.createEl("button", {
+			cls: "bf-tool-btn",
+			text: t(locale, "toolbarRedo"),
+			attr: { type: "button", title: this.undoStack.peekRedoLabel() ?? "" },
+		});
+		redoBtn.disabled = !this.undoStack.canRedo();
+		redoBtn.addEventListener("click", () => void this.handleRedo());
+
+		const cpBtn = planningGroup.createEl("button", {
+			cls: `bf-tool-btn${isPro && this.showCriticalPath ? " is-active" : ""}${!isPro ? " is-locked" : ""}`,
+			text: isPro ? t(locale, "toolbarCriticalPath") : `${t(locale, "toolbarCriticalPath")} (${t(locale, "proBadge")})`,
+			attr: { type: "button" },
+		});
+		cpBtn.addEventListener("click", () => {
+			if (!isPro) {
+				this.host.openProModal();
+				return;
+			}
+			this.showCriticalPath = !this.showCriticalPath;
+			this.renderBody();
+		});
+
+		const baseBtn = planningGroup.createEl("button", {
+			cls: `bf-tool-btn${isPro && this.showBaseline ? " is-active" : ""}${!isPro ? " is-locked" : ""}`,
+			text: isPro ? t(locale, "toolbarBaseline") : `${t(locale, "toolbarBaseline")} (${t(locale, "proBadge")})`,
+			attr: { type: "button" },
+		});
+		baseBtn.addEventListener("click", () => {
+			if (!isPro) {
+				this.host.openProModal();
+				return;
+			}
+			this.showBaseline = !this.showBaseline;
+			this.renderBody();
+		});
+
+		const saveBaseBtn = planningGroup.createEl("button", {
+			cls: `bf-tool-btn${!isPro ? " is-locked" : ""}`,
+			text: isPro ? t(locale, "toolbarSaveBaseline") : `${t(locale, "toolbarSaveBaseline")} (${t(locale, "proBadge")})`,
+			attr: { type: "button" },
+		});
+		saveBaseBtn.addEventListener("click", () => this.handleSaveBaseline(dataset));
+
+		if (cascadePlan.length > 0 || layout.conflictCount > 0) {
+			const casBtn = planningGroup.createEl("button", {
+				cls: `bf-tool-btn is-conflict${!isPro ? " is-locked" : ""}`,
+				text: isPro
+					? `${t(locale, "toolbarCascade")} (${cascadePlan.length})`
+					: `${t(locale, "toolbarCascade")} (${t(locale, "proBadge")})`,
+				attr: { type: "button" },
+			});
+			casBtn.addEventListener("click", () => this.handleCascade(dataset));
+		}
+
+		// Secondary toolbar: + New task & Exports / Report Studio
+		const exportBar = body.createDiv({ cls: "bf-toolbar" });
+		const createGroup = exportBar.createDiv({ cls: "bf-zoom-group" });
+		const newTaskBtn = createGroup.createEl("button", {
 			cls: "bf-new-task-btn mod-cta",
 			text: `+ ${t(locale, "toolbarNewTask")}`,
 			attr: { type: "button" },
 		});
 		newTaskBtn.addEventListener("click", () => this.openCreateTaskModal());
 
+		const exportGroup = exportBar.createDiv({ cls: "bf-export-group" });
 		const quickFormats: Array<{ fmt: ExportFormat; label: string }> = [
 			{ fmt: "csv", label: "CSV" },
 			{ fmt: "markdown", label: "MD" },
@@ -586,6 +1385,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			{ fmt: "xlsx", label: "Excel" },
 			{ fmt: "html", label: "HTML" },
 			{ fmt: "svg", label: "SVG" },
+			{ fmt: "png", label: "PNG" },
 		];
 		for (const item of quickFormats) {
 			const locked = isProFormat(item.fmt) && !isPro;
@@ -603,8 +1403,15 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			});
 		}
 
+		const studioBtn = exportGroup.createEl("button", {
+			cls: "bf-export-btn",
+			text: t(locale, "toolbarStudio"),
+			attr: { type: "button" },
+		});
+		studioBtn.addEventListener("click", () => this.openExportModal());
+
 		// KPI strip
-		const kpiStrip = this.containerEl.createDiv({ cls: "bf-kpi-strip" });
+		const kpiStrip = body.createDiv({ cls: "bf-kpi-strip" });
 		const kpis: Array<{ label: string; value: string; mod?: string }> = [
 			{ label: t(locale, "kpiTotal"), value: String(layout.kpis.totalItems) },
 			{ label: t(locale, "kpiCompleted"), value: String(layout.kpis.completedItems), mod: "done" },
@@ -618,35 +1425,52 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			card.createDiv({ cls: "bf-kpi-value", text: k.value });
 		}
 
-		// Gantt chart or guidance
+		// Gantt chart
 		if (layout.bars.length === 0) {
-			const nodates = this.containerEl.createDiv({ cls: "bf-empty-state" });
+			const nodates = body.createDiv({ cls: "bf-empty-state" });
 			nodates.createEl("h3", { text: t(locale, "noDatesTitle") });
 			nodates.createEl("p", { text: t(locale, "noDatesBody") });
 		} else {
-			const chartWrap = this.containerEl.createDiv({ cls: "bf-gantt-scroll" });
-			renderGanttSvgToElement(chartWrap, layout, locale, {
-				onOpenFile: (bar, evt) => {
-					evt.preventDefault();
-					void this.app.workspace.openLinkText(
-						bar.filePath,
-						"",
-						Keymap.isModEvent(evt),
-					);
+			const chartWrap = body.createDiv();
+			this.activeGanttHandle = renderInteractiveGantt(
+				chartWrap,
+				layout,
+				locale,
+				{
+					showWeekends,
+					showDependencies: true,
+					showCriticalPath: isPro && this.showCriticalPath,
+					showBaseline: isPro && this.showBaseline,
 				},
-				onHoverFile: (bar, targetEl, evt) => {
-					this.app.workspace.trigger("hover-link", {
-						event: evt,
-						source: BASES_FOLIO_VIEW_TYPE,
-						hoverParent: this,
-						targetEl,
-						linktext: bar.filePath,
-					});
+				{
+					onOpenFile: (bar, evt) => {
+						evt.preventDefault();
+						void this.app.workspace.openLinkText(bar.filePath, "", Keymap.isModEvent(evt));
+					},
+					onHoverFile: (bar, targetEl, evt) => {
+						this.app.workspace.trigger("hover-link", {
+							event: evt,
+							source: BASES_FOLIO_VIEW_TYPE,
+							hoverParent: this,
+							targetEl,
+							linktext: bar.filePath,
+						});
+					},
+					onEditBar: (bar) => {
+						const rowObj = fullDataset.rows.find((r) => r.filePath === bar.filePath);
+						if (rowObj) this.openEditScheduleModal(rowObj, fullDataset);
+					},
+					onRescheduleBar: (bar, nextStartIso, nextEndIso) => {
+						void this.handleRescheduleBar(bar, nextStartIso, nextEndIso);
+					},
 				},
-			});
+			);
+			if (this.savedScrollLeft > 0) {
+				this.activeGanttHandle.scrollToLeft(this.savedScrollLeft);
+			}
 
-			// Compact legend
-			const legend = this.containerEl.createDiv({ cls: "bf-legend" });
+			// Legend
+			const legend = body.createDiv({ cls: "bf-legend" });
 			const legendItems: Array<{ cls: string; label: string }> = [
 				{ cls: "done", label: t(locale, "legendDone") },
 				{ cls: "in-progress", label: t(locale, "legendInProgress") },
@@ -660,44 +1484,59 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				itemEl.createSpan({ text: li.label });
 			}
 			if (layout.bars.some((b) => b.priorityTone === "high" || b.priorityTone === "medium" || b.priorityTone === "low")) {
-				legend.createSpan({
-					cls: "bf-legend-sep",
-					text: "|",
-					attr: { "aria-hidden": "true" },
-				});
-				legend.createSpan({
-					cls: "bf-legend-group-label",
-					text: `${t(locale, "legendPriorityLabel")}:`,
-				});
-				const priorityLegendItems: Array<{ cls: string; label: string }> = [
+				legend.createSpan({ cls: "bf-legend-sep", text: "|", attr: { "aria-hidden": "true" } });
+				legend.createSpan({ cls: "bf-legend-group-label", text: `${t(locale, "legendPriorityLabel")}:` });
+				for (const pi of [
 					{ cls: "priority-high", label: t(locale, "priorityHigh") },
 					{ cls: "priority-medium", label: t(locale, "priorityMedium") },
 					{ cls: "priority-low", label: t(locale, "priorityLow") },
-				];
-				for (const pi of priorityLegendItems) {
+				]) {
 					const itemEl = legend.createSpan({ cls: "bf-legend-item" });
 					itemEl.createSpan({ cls: `bf-legend-dot is-${pi.cls}` });
 					itemEl.createSpan({ text: pi.label });
 				}
 			}
+			if (isPro && this.showCriticalPath) {
+				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
+				itemEl.createSpan({ cls: "bf-legend-dot is-critical" });
+				itemEl.createSpan({ text: t(locale, "legendCritical") });
+			}
+			if (isPro && this.showBaseline && layout.hasAnyBaseline) {
+				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
+				itemEl.createSpan({ cls: "bf-legend-dot is-baseline" });
+				itemEl.createSpan({ text: t(locale, "legendBaseline") });
+			}
+			if (layout.conflictCount > 0) {
+				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
+				itemEl.createSpan({ cls: "bf-legend-dot is-conflict" });
+				itemEl.createSpan({ text: `${t(locale, "legendConflict")} (${layout.conflictCount})` });
+			}
+		}
+
+		if (layout.cycles.length > 0) {
+			body.createDiv({
+				cls: "bf-hint-banner is-warn",
+				text: `${t(locale, "insightsCyclesTitle")}: ${layout.cycles.length}`,
+			});
 		}
 
 		if (layout.truncatedCount > 0) {
-			this.containerEl.createDiv({
+			body.createDiv({
 				cls: "bf-hint-banner",
 				text: t(locale, "truncatedBanner", { shown: layout.bars.length }),
 			});
 		}
 
 		if (layout.kpis.unscheduledItems > 0) {
-			this.containerEl.createDiv({
+			body.createDiv({
 				cls: "bf-hint-banner",
 				text: t(locale, "undatedBanner", { count: layout.kpis.unscheduledItems }),
 			});
 		}
 
-		// Quick-edit item strip (makes editing/deleting tasks painless on desktop & mobile)
-		const listWrap = this.containerEl.createDiv({ cls: "bf-quick-list" });
+		// Quick-edit item strip
+		const barByPath = new Map(layout.bars.map((b) => [b.filePath, b]));
+		const listWrap = body.createDiv({ cls: "bf-quick-list" });
 		const visibleRows = dataset.rows.slice(0, 80);
 		for (const row of visibleRows) {
 			const rowEl = listWrap.createDiv({ cls: "bf-quick-row" });
@@ -720,25 +1559,30 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				});
 			});
 
+			const barMeta = barByPath.get(row.filePath);
 			const priorityText = (row.priority ?? "").trim();
 			const ownerText = (row.owner ?? "").trim();
-			if (priorityText || ownerText) {
+			const showCpPill = isPro && this.showCriticalPath && Boolean(barMeta?.isCritical);
+			const showVarPill = isPro && this.showBaseline && typeof barMeta?.varianceDays === "number" && barMeta.varianceDays !== 0;
+
+			if (priorityText || ownerText || showCpPill || showVarPill) {
 				const badgesWrap = rowEl.createDiv({ cls: "bf-quick-badges" });
 				if (priorityText) {
 					const detected = detectCanonicalPriority(priorityText);
 					const tone =
-						detected === "high" || detected === "medium" || detected === "low"
-							? detected
-							: "custom";
-					badgesWrap.createSpan({
-						cls: `bf-priority-badge is-${tone}`,
-						text: priorityText,
-					});
+						detected === "high" || detected === "medium" || detected === "low" ? detected : "custom";
+					badgesWrap.createSpan({ cls: `bf-priority-badge is-${tone}`, text: priorityText });
 				}
 				if (ownerText) {
+					badgesWrap.createSpan({ cls: "bf-owner-badge", text: ownerText });
+				}
+				if (showCpPill) {
+					badgesWrap.createSpan({ cls: "bf-mini-pill is-critical", text: "CP" });
+				}
+				if (showVarPill && barMeta && typeof barMeta.varianceDays === "number") {
 					badgesWrap.createSpan({
-						cls: "bf-owner-badge",
-						text: ownerText,
+						cls: `bf-mini-pill ${barMeta.varianceDays > 0 ? "is-slip" : "is-ahead"}`,
+						text: formatVarianceBadge(barMeta.varianceDays),
 					});
 				}
 			}
@@ -746,29 +1590,20 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const datesText = [formatIsoDate(row.startDate), formatIsoDate(row.endDate)]
 				.filter(Boolean)
 				.join(" → ");
-			rowEl.createSpan({
-				cls: "bf-quick-meta",
-				text: datesText || "—",
-			});
+			rowEl.createSpan({ cls: "bf-quick-meta", text: datesText || "—" });
 
 			const actionsWrap = rowEl.createDiv({ cls: "bf-quick-actions" });
 			const editBtn = actionsWrap.createEl("button", {
 				cls: "bf-quick-edit-btn",
 				text: t(locale, "editScheduleButton"),
-				attr: {
-					type: "button",
-					"aria-label": t(locale, "editItemAria", { name: row.fileName }),
-				},
+				attr: { type: "button", "aria-label": t(locale, "editItemAria", { name: row.fileName }) },
 			});
-			editBtn.addEventListener("click", () => this.openEditScheduleModal(row));
+			editBtn.addEventListener("click", () => this.openEditScheduleModal(row, fullDataset));
 
 			const deleteBtn = actionsWrap.createEl("button", {
 				cls: "bf-quick-delete-btn",
 				text: t(locale, "deleteButton"),
-				attr: {
-					type: "button",
-					"aria-label": t(locale, "deleteItemAria", { name: row.fileName }),
-				},
+				attr: { type: "button", "aria-label": t(locale, "deleteItemAria", { name: row.fileName }) },
 			});
 			deleteBtn.addEventListener("click", () => this.openDeleteTaskModal(row));
 		}

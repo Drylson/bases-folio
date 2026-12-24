@@ -1,7 +1,7 @@
 {
   "name": "bases-folio",
-  "version": "1.0.4",
-  "description": "Interactive Gantt timelines and executive PDF, Excel (.xlsx), HTML, SVG, and CSV reports for Obsidian Bases.",
+  "version": "2.0.0",
+  "description": "Drag-and-resize Gantt timelines with dependencies, critical path, baseline variance, team workload, and branded PDF, Excel (.xlsx), HTML, SVG, PNG, and CSV reports for Obsidian Bases.",
   "main": "main.js",
   "type": "module",
   "license": "MIT",

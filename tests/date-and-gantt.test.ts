@@ -341,4 +341,75 @@ describe("Gantt layout and SVG renderer", () => {
 		expect(svg).toContain("Alta · Lucía &amp; Co &lt;Dev&gt;");
 		expect(svg).not.toContain("<Dev>");
 	});
+
+	it("supports year zoom, weekend bands, dependency arrows, critical path, and baseline ghost bars", () => {
+		const dataset: NormalizedDataset = {
+			title: "V2 Gantt",
+			baseName: "V2 Gantt",
+			generatedAt: toUtcDate(2026, 11, 24)!,
+			columns: [{ id: "file.name", label: "Item" }],
+			groups: [""],
+			rows: [
+				{
+					filePath: "A.md",
+					fileName: "Phase A",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 1),
+					endDate: toUtcDate(2026, 11, 10),
+					baselineStart: toUtcDate(2026, 11, 1),
+					baselineEnd: toUtcDate(2026, 11, 7),
+					progress: 50,
+					status: "In progress",
+					isMilestone: false,
+				},
+				{
+					filePath: "B.md",
+					fileName: "Phase B",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 8),
+					endDate: toUtcDate(2026, 11, 18),
+					dependsOn: ["Phase A"],
+					progress: 0,
+					status: "Planned",
+					isMilestone: false,
+				},
+			],
+		};
+
+		const weekLayout = buildGanttLayout(dataset, {
+			scale: "week",
+			locale: "en",
+			highlightOverdue: false,
+			showWeekends: true,
+			today: toUtcDate(2026, 11, 5)!,
+		});
+		expect(weekLayout.weekendBands.length).toBeGreaterThan(0);
+		expect(weekLayout.dependencies.length).toBe(1);
+		expect(weekLayout.conflictCount).toBe(1);
+		expect(weekLayout.hasAnyBaseline).toBe(true);
+		expect(weekLayout.bars[0]?.varianceDays).toBe(3);
+
+		const yearLayout = buildGanttLayout(dataset, {
+			scale: "year",
+			locale: "en",
+			highlightOverdue: false,
+			today: toUtcDate(2026, 11, 5)!,
+		});
+		expect(yearLayout.ticks.some((tk) => tk.label === "H1" || tk.label === "H2")).toBe(true);
+		expect(yearLayout.weekendBands.length).toBe(0);
+
+		const svg = buildGanttSvgString(weekLayout, "en", "slate", "V2 Chart", {
+			showWeekends: true,
+			showDependencies: true,
+			showCriticalPath: true,
+			showBaseline: true,
+		});
+		expect(svg).toContain('marker-end="url(#bf-arrow-conflict)"');
+		expect(svg).toContain("+3d");
+		expect(svg).toContain('stroke="#dc2626"');
+	});
 });

@@ -1,6 +1,8 @@
 import type { CellScalar, NormalizedDataset, ReportExportOptions } from "../types";
+import { normalizeHexColor } from "../types";
 import { t } from "../i18n";
 import { classifyStatusTone, diffUtcDays, formatIsoDate } from "../gantt/date-parser";
+import { computeScheduleInsights } from "../gantt/insights";
 import { computeSummaryKpis, resolveRowDates } from "../gantt/layout";
 
 const encoder = new TextEncoder();
@@ -41,10 +43,6 @@ function writeU32(target: Uint8Array, offset: number, value: number): void {
 	target[offset + 3] = (value >>> 24) & 0xff;
 }
 
-/**
- * Pure TypeScript ZIP writer using STORE (method 0) compression.
- * Compatible with Excel, Google Sheets, LibreOffice Calc, and Apple Numbers.
- */
 function buildZip(entries: ZipEntry[]): Uint8Array {
 	const localChunks: Uint8Array[] = [];
 	const centralChunks: Uint8Array[] = [];
@@ -56,12 +54,12 @@ function buildZip(entries: ZipEntry[]): Uint8Array {
 		const checksum = crc32(data);
 
 		const localHeader = new Uint8Array(30 + nameBytes.length);
-		writeU32(localHeader, 0, 0x04034b50); // Local file header signature
-		writeU16(localHeader, 4, 20); // Version needed
-		writeU16(localHeader, 6, 0x0800); // UTF-8 filename flag
-		writeU16(localHeader, 8, 0); // Method: STORE
-		writeU16(localHeader, 10, 0); // Mod time
-		writeU16(localHeader, 12, 0x5421); // Mod date
+		writeU32(localHeader, 0, 0x04034b50);
+		writeU16(localHeader, 4, 20);
+		writeU16(localHeader, 6, 0x0800);
+		writeU16(localHeader, 8, 0);
+		writeU16(localHeader, 10, 0);
+		writeU16(localHeader, 12, 0x5421);
 		writeU32(localHeader, 14, checksum);
 		writeU32(localHeader, 18, data.length);
 		writeU32(localHeader, 22, data.length);
@@ -72,11 +70,11 @@ function buildZip(entries: ZipEntry[]): Uint8Array {
 		localChunks.push(localHeader, data);
 
 		const centralHeader = new Uint8Array(46 + nameBytes.length);
-		writeU32(centralHeader, 0, 0x02014b50); // Central directory signature
-		writeU16(centralHeader, 4, 20); // Version made by
-		writeU16(centralHeader, 6, 20); // Version needed
-		writeU16(centralHeader, 8, 0x0800); // UTF-8 flag
-		writeU16(centralHeader, 10, 0); // Method: STORE
+		writeU32(centralHeader, 0, 0x02014b50);
+		writeU16(centralHeader, 4, 20);
+		writeU16(centralHeader, 6, 20);
+		writeU16(centralHeader, 8, 0x0800);
+		writeU16(centralHeader, 10, 0);
 		writeU16(centralHeader, 12, 0);
 		writeU16(centralHeader, 14, 0x5421);
 		writeU32(centralHeader, 16, checksum);
@@ -127,7 +125,6 @@ function buildZip(entries: ZipEntry[]): Uint8Array {
 }
 
 function sanitizeXmlText(input: string): string {
-	// Strip XML 1.0 forbidden control characters without regex lookbehinds.
 	let cleaned = "";
 	for (let i = 0; i < input.length; i += 1) {
 		const code = input.charCodeAt(i);
@@ -178,6 +175,11 @@ function buildCellXml(ref: string, value: CellScalar, styleIndex: number): strin
 	return `<c r="${ref}" s="${styleIndex}" t="inlineStr"><is><t${preserve}>${sanitizeXmlText(str)}</t></is></c>`;
 }
 
+function buildFormulaCellXml(ref: string, formula: string, cachedValue: number, styleIndex: number): string {
+	const safeCached = Number.isFinite(cachedValue) ? cachedValue : 0;
+	return `<c r="${ref}" s="${styleIndex}"><f>${sanitizeXmlText(formula)}</f><v>${safeCached}</v></c>`;
+}
+
 function buildColsXml(widths: number[]): string {
 	const cols = widths.map(
 		(w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.min(60, Math.max(10, w))}" customWidth="1"/>`,
@@ -185,11 +187,16 @@ function buildColsXml(widths: number[]): string {
 	return `<cols>${cols.join("")}</cols>`;
 }
 
-function buildDataSheetXml(dataset: NormalizedDataset): string {
-	const colCount = Math.max(1, dataset.columns.length);
-	const widths = dataset.columns.map((c) => c.label.length + 4);
+function buildDataSheetXml(dataset: NormalizedDataset, options: ReportExportOptions): string {
+	const rawCols =
+		options.selectedColumnIds && options.selectedColumnIds.length > 0
+			? dataset.columns.filter((c) => options.selectedColumnIds?.includes(c.id))
+			: dataset.columns;
+	const columns = rawCols.length > 0 ? rawCols : [{ id: "file.name", label: t(options.locale, "reportColItem") }];
+	const colCount = Math.max(1, columns.length);
+	const widths = columns.map((c) => c.label.length + 4);
 	for (const row of dataset.rows) {
-		dataset.columns.forEach((col, i) => {
+		columns.forEach((col, i) => {
 			const len = (row.values[col.id] ?? "").length + 3;
 			if (len > (widths[i] ?? 0)) {
 				widths[i] = len;
@@ -198,7 +205,7 @@ function buildDataSheetXml(dataset: NormalizedDataset): string {
 	}
 
 	const rowXmls: string[] = [];
-	const headerCells = dataset.columns
+	const headerCells = columns
 		.map((col, ci) => buildCellXml(`${colIndexToLetter(ci)}1`, col.label, 1))
 		.join("");
 	rowXmls.push(`<row r="1" ht="24" customHeight="1">${headerCells}</row>`);
@@ -206,7 +213,7 @@ function buildDataSheetXml(dataset: NormalizedDataset): string {
 	dataset.rows.forEach((row, ri) => {
 		const rowNum = ri + 2;
 		const styleIndex = ri % 2 === 1 ? 2 : 0;
-		const cells = dataset.columns
+		const cells = columns
 			.map((col, ci) => {
 				const rawVal = row.rawValues[col.id];
 				const cellVal: CellScalar =
@@ -240,36 +247,62 @@ function buildSummarySheetXml(
 	const { locale } = options;
 	const today = options.today ?? new Date();
 	const kpis = computeSummaryKpis(dataset, today, options.highlightOverdue);
+	const insights = computeScheduleInsights(dataset, {
+		capacityThreshold: options.workloadCapacityThreshold ?? 2,
+		locale,
+		today,
+	});
+	const criticalSet = new Set(insights.criticalChain.map((c) => c.filePath));
 	const title = options.title.trim() || dataset.title;
+	const yesStr = t(locale, "reportYes");
+	const doneStr = t(locale, "statusDone");
+	const inProgStr = t(locale, "statusInProgress");
+
+	const tableHeaderRow = 14;
+	const firstDataRow = tableHeaderRow + 1;
+	const lastDataRow = Math.max(firstDataRow, tableHeaderRow + dataset.rows.length);
+	const hasRows = dataset.rows.length > 0;
 
 	const rows: string[] = [];
 	rows.push(`<row r="1" ht="26" customHeight="1">${buildCellXml("A1", title, 1)}${buildCellXml("B1", formatIsoDate(dataset.generatedAt), 1)}</row>`);
 
-	const kpiPairs: Array<[string, CellScalar]> = [
-		[t(locale, "kpiTotal"), kpis.totalItems],
-		[t(locale, "kpiScheduled"), kpis.scheduledItems],
-		[t(locale, "kpiUnscheduled"), kpis.unscheduledItems],
-		[t(locale, "kpiCompleted"), kpis.completedItems],
-		[t(locale, "kpiInProgress"), kpis.inProgressItems],
-		[t(locale, "kpiOverdue"), kpis.overdueItems],
-		[`${t(locale, "kpiAvgProgress")} (%)`, kpis.averageProgress],
+	const kpiDefs: Array<{ label: string; formula?: string; cached: number }> = [
+		{ label: t(locale, "kpiTotal"), formula: hasRows ? `COUNTA(A${firstDataRow}:A${lastDataRow})` : undefined, cached: kpis.totalItems },
+		{ label: t(locale, "kpiScheduled"), cached: kpis.scheduledItems },
+		{ label: t(locale, "kpiUnscheduled"), cached: kpis.unscheduledItems },
+		{ label: t(locale, "kpiCompleted"), formula: hasRows ? `COUNTIF(H${firstDataRow}:H${lastDataRow},"${doneStr}")` : undefined, cached: kpis.completedItems },
+		{ label: t(locale, "kpiInProgress"), formula: hasRows ? `COUNTIF(H${firstDataRow}:H${lastDataRow},"${inProgStr}")` : undefined, cached: kpis.inProgressItems },
+		{ label: t(locale, "kpiOverdue"), formula: hasRows ? `COUNTIF(J${firstDataRow}:J${lastDataRow},"${yesStr}")` : undefined, cached: kpis.overdueItems },
+		{ label: `${t(locale, "kpiAvgProgress")} (%)`, formula: hasRows ? `ROUND(AVERAGE(I${firstDataRow}:I${lastDataRow}),0)` : undefined, cached: kpis.averageProgress },
+		{ label: t(locale, "insightsHealthScore"), cached: insights.healthScore },
+		{ label: t(locale, "reportTotalDays"), formula: hasRows ? `SUM(G${firstDataRow}:G${lastDataRow})` : undefined, cached: dataset.rows.reduce((sum, r) => {
+			const res = resolveRowDates(r);
+			return sum + (res ? Math.max(1, diffUtcDays(res.startDate, res.endDate) + 1) : 0);
+		}, 0) },
 	];
 
-	kpiPairs.forEach(([label, val], idx) => {
+	kpiDefs.forEach((item, idx) => {
 		const rn = idx + 3;
-		rows.push(`<row r="${rn}">${buildCellXml(`A${rn}`, label, 3)}${buildCellXml(`B${rn}`, val, idx % 2 === 1 ? 2 : 0)}</row>`);
+		const st = idx % 2 === 1 ? 2 : 0;
+		const valCell = item.formula
+			? buildFormulaCellXml(`B${rn}`, item.formula, item.cached, st)
+			: buildCellXml(`B${rn}`, item.cached, st);
+		rows.push(`<row r="${rn}">${buildCellXml(`A${rn}`, item.label, 3)}${valCell}</row>`);
 	});
 
-	const tableHeaderRow = 12;
 	const headers = [
 		t(locale, "reportColItem"),
 		t(locale, "reportColGroup"),
+		t(locale, "editPriorityLabel"),
+		t(locale, "createOwnerLabel"),
 		t(locale, "reportColStart"),
 		t(locale, "reportColEnd"),
 		t(locale, "reportColDays"),
 		t(locale, "reportColStatus"),
 		`${t(locale, "reportColProgress")} (%)`,
 		t(locale, "reportColOverdue"),
+		t(locale, "reportColVariance"),
+		t(locale, "reportColCritical"),
 	];
 	rows.push(
 		`<row r="${tableHeaderRow}" ht="22" customHeight="1">${headers
@@ -288,17 +321,35 @@ function buildSummarySheetXml(
 			options.highlightOverdue,
 		);
 		const durationDays = resolved ? Math.max(1, diffUtcDays(resolved.startDate, resolved.endDate) + 1) : null;
-		const progressVal = tone === "done" ? 100 : (row.progress ?? 0);
-		const styleIndex = tone === "overdue" ? 4 : idx % 2 === 1 ? 2 : 0;
+		const progressVal: CellScalar = tone === "done" ? 100 : row.progress;
+		const canonicalStatus =
+			tone === "done"
+				? doneStr
+				: tone === "in-progress"
+					? inProgStr
+					: tone === "blocked"
+						? t(locale, "statusBlocked")
+						: tone === "overdue"
+							? t(locale, "statusOverdue")
+							: t(locale, "statusPlanned");
+		const varianceDays =
+			resolved && row.baselineEnd ? diffUtcDays(row.baselineEnd, resolved.endDate) : null;
+		const isCrit = criticalSet.has(row.filePath);
+		const styleIndex = tone === "overdue" ? 4 : isCrit ? 5 : idx % 2 === 1 ? 2 : 0;
+
 		const values: CellScalar[] = [
 			row.fileName,
 			row.groupKey || "",
+			row.priority || "",
+			row.owner || "",
 			resolved ? formatIsoDate(resolved.startDate) : "",
 			resolved ? formatIsoDate(resolved.endDate) : "",
 			durationDays,
-			row.status || t(locale, tone === "done" ? "statusDone" : tone === "in-progress" ? "statusInProgress" : tone === "blocked" ? "statusBlocked" : tone === "overdue" ? "statusOverdue" : "statusPlanned"),
+			canonicalStatus,
 			progressVal,
-			tone === "overdue" ? t(locale, "reportYes") : t(locale, "reportNo"),
+			tone === "overdue" ? yesStr : t(locale, "reportNo"),
+			varianceDays,
+			isCrit ? yesStr : t(locale, "reportNo"),
 		];
 		rows.push(
 			`<row r="${rn}">${values
@@ -309,15 +360,100 @@ function buildSummarySheetXml(
 
 	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  ${buildColsXml([28, 18, 14, 14, 10, 16, 14, 12])}
+  ${buildColsXml([28, 16, 12, 16, 13, 13, 9, 15, 13, 11, 13, 12])}
+  <sheetData>${rows.join("")}</sheetData>
+</worksheet>`;
+}
+
+function buildWorkloadSheetXml(dataset: NormalizedDataset, options: ReportExportOptions): string {
+	const { locale } = options;
+	const insights = computeScheduleInsights(dataset, {
+		capacityThreshold: options.workloadCapacityThreshold ?? 2,
+		locale,
+		today: options.today,
+	});
+	const { workload } = insights;
+	const rows: string[] = [];
+
+	const headers = [
+		t(locale, "createOwnerLabel"),
+		t(locale, "kpiTotal"),
+		t(locale, "workloadActive"),
+		t(locale, "kpiCompleted"),
+		t(locale, "kpiOverdue"),
+		t(locale, "workloadPeak"),
+		t(locale, "workloadOverloadPeriods"),
+		t(locale, "reportColStatus"),
+	];
+	rows.push(
+		`<row r="1" ht="24" customHeight="1">${headers
+			.map((h, ci) => buildCellXml(`${colIndexToLetter(ci)}1`, h, 1))
+			.join("")}</row>`,
+	);
+
+	workload.owners.forEach((owner, idx) => {
+		const rn = idx + 2;
+		const isOver = owner.overloadedBuckets > 0;
+		const st = isOver ? 4 : idx % 2 === 1 ? 2 : 0;
+		const vals: CellScalar[] = [
+			owner.owner,
+			owner.total,
+			owner.active,
+			owner.completed,
+			owner.overdue,
+			owner.peakLoad,
+			owner.overloadedBuckets,
+			isOver ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"),
+		];
+		rows.push(
+			`<row r="${rn}">${vals
+				.map((v, ci) => buildCellXml(`${colIndexToLetter(ci)}${rn}`, v, st))
+				.join("")}</row>`,
+		);
+	});
+
+	if (workload.owners.length > 0) {
+		const lastRow = workload.owners.length + 1;
+		const totalRow = lastRow + 1;
+		const sumTotal = workload.owners.reduce((a, o) => a + o.total, 0);
+		const sumActive = workload.owners.reduce((a, o) => a + o.active, 0);
+		const sumDone = workload.owners.reduce((a, o) => a + o.completed, 0);
+		const sumOverdue = workload.owners.reduce((a, o) => a + o.overdue, 0);
+		const maxPeak = workload.owners.reduce((a, o) => Math.max(a, o.peakLoad), 0);
+		const sumOverBuckets = workload.owners.reduce((a, o) => a + o.overloadedBuckets, 0);
+
+		rows.push(
+			`<row r="${totalRow}">${[
+				buildCellXml(`A${totalRow}`, t(locale, "kpiTotal"), 3),
+				buildFormulaCellXml(`B${totalRow}`, `SUM(B2:B${lastRow})`, sumTotal, 3),
+				buildFormulaCellXml(`C${totalRow}`, `SUM(C2:C${lastRow})`, sumActive, 3),
+				buildFormulaCellXml(`D${totalRow}`, `SUM(D2:D${lastRow})`, sumDone, 3),
+				buildFormulaCellXml(`E${totalRow}`, `SUM(E2:E${lastRow})`, sumOverdue, 3),
+				buildFormulaCellXml(`F${totalRow}`, `MAX(F2:F${lastRow})`, maxPeak, 3),
+				buildFormulaCellXml(`G${totalRow}`, `SUM(G2:G${lastRow})`, sumOverBuckets, 3),
+				buildCellXml(`H${totalRow}`, "", 3),
+			].join("")}</row>`,
+		);
+	}
+
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews>
+    <sheetView workbookViewId="0">
+      <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
+    </sheetView>
+  </sheetViews>
+  ${buildColsXml([24, 12, 12, 13, 12, 15, 16, 16])}
   <sheetData>${rows.join("")}</sheetData>
 </worksheet>`;
 }
 
 /**
- * Generates a styled, two-sheet OOXML Excel (.xlsx) workbook with zero runtime dependencies.
- * Sheet 1: Data (frozen header, auto-filter, auto-width, typed cells)
- * Sheet 2: Schedule summary (KPI metrics, durations, overdue highlighting)
+ * Generates a styled, 3-sheet OOXML Excel (.xlsx) workbook with live Excel formulas
+ * and zero runtime dependencies:
+ * - Sheet 1: Data (frozen header, auto-filter, column selection)
+ * - Sheet 2: Schedule summary (live COUNTA/COUNTIF/AVERAGE/SUM formulas + variance + CPM)
+ * - Sheet 3: Team workload (per-owner capacity + live SUM/MAX totals + overload alerts)
  */
 export function buildXlsxReport(
 	dataset: NormalizedDataset,
@@ -325,6 +461,8 @@ export function buildXlsxReport(
 ): Uint8Array {
 	const dataSheetName = sanitizeSheetName(t(options.locale, "reportDataSheet"), "Data");
 	const summarySheetName = sanitizeSheetName(t(options.locale, "reportSummarySheet"), "Summary");
+	const workloadSheetName = sanitizeSheetName(t(options.locale, "tabWorkload"), "Workload");
+	const headerHex = `FF${normalizeHexColor(options.accentColor, "#1e293b").replace("#", "").toUpperCase()}`;
 
 	const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -333,6 +471,7 @@ export function buildXlsxReport(
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`;
 
@@ -346,6 +485,7 @@ export function buildXlsxReport(
   <sheets>
     <sheet name="${sanitizeXmlText(dataSheetName)}" sheetId="1" r:id="rId1"/>
     <sheet name="${sanitizeXmlText(summarySheetName)}" sheetId="2" r:id="rId2"/>
+    <sheet name="${sanitizeXmlText(workloadSheetName)}" sheetId="3" r:id="rId3"/>
   </sheets>
 </workbook>`;
 
@@ -353,11 +493,12 @@ export function buildXlsxReport(
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
 
 	// Style indices:
-	// 0 = normal, 1 = bold slate header, 2 = zebra row, 3 = bold label, 4 = overdue soft red
+	// 0 = normal, 1 = bold header, 2 = zebra row, 3 = bold summary label/total, 4 = overdue/overloaded red, 5 = critical soft amber
 	const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <fonts count="3">
@@ -365,12 +506,13 @@ export function buildXlsxReport(
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="5">
+  <fills count="6">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="${headerHex}"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -383,17 +525,19 @@ export function buildXlsxReport(
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="5">
+  <cellXfs count="6">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
   </cellXfs>
 </styleSheet>`;
 
-	const sheet1Xml = buildDataSheetXml(dataset);
+	const sheet1Xml = buildDataSheetXml(dataset, options);
 	const sheet2Xml = buildSummarySheetXml(dataset, options);
+	const sheet3Xml = buildWorkloadSheetXml(dataset, options);
 
 	return buildZip([
 		{ name: "[Content_Types].xml", content: encoder.encode(contentTypesXml) },
@@ -403,5 +547,6 @@ export function buildXlsxReport(
 		{ name: "xl/styles.xml", content: encoder.encode(stylesXml) },
 		{ name: "xl/worksheets/sheet1.xml", content: encoder.encode(sheet1Xml) },
 		{ name: "xl/worksheets/sheet2.xml", content: encoder.encode(sheet2Xml) },
+		{ name: "xl/worksheets/sheet3.xml", content: encoder.encode(sheet3Xml) },
 	]);
 }

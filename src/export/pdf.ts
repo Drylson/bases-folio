@@ -1,13 +1,18 @@
-import type {
-	GanttLayout,
-	NormalizedDataset,
-	PdfOrientation,
-	PdfPageSize,
-	ReportExportOptions,
-	StatusTone,
+import {
+	DEFAULT_REPORT_SECTIONS,
+	normalizeHexColor,
+	type GanttLayout,
+	type NormalizedDataset,
+	type PdfJpegImage,
+	type PdfOrientation,
+	type PdfPageSize,
+	type ReportExportOptions,
+	type ReportTheme,
+	type StatusTone,
 } from "../types";
 import { t } from "../i18n";
 import { formatIsoDate } from "../gantt/date-parser";
+import { computeScheduleInsights } from "../gantt/insights";
 import { buildGanttLayout } from "../gantt/layout";
 
 const encoder = new TextEncoder();
@@ -55,16 +60,11 @@ export function toWinAnsiByte(codePoint: number): number {
 		return extra;
 	}
 	if (codePoint === 0x2192) {
-		// → fallback
-		return 0x2d; // '-'
+		return 0x2d;
 	}
-	return 0x3f; // '?'
+	return 0x3f;
 }
 
-/**
- * Escapes a JavaScript string into an ASCII-safe PDF literal string using
- * WinAnsiEncoding octal escapes for bytes >= 0x80 (supports áéíóúñü¿¡€).
- */
 export function pdfLiteral(text: string): string {
 	let out = "(";
 	for (const ch of text) {
@@ -87,7 +87,7 @@ export function pdfLiteral(text: string): string {
 }
 
 function rgb(hex: string): string {
-	const cleaned = hex.replace("#", "");
+	const cleaned = normalizeHexColor(hex, "#0f172a").replace("#", "");
 	const r = Number.parseInt(cleaned.slice(0, 2), 16) / 255;
 	const g = Number.parseInt(cleaned.slice(2, 4), 16) / 255;
 	const b = Number.parseInt(cleaned.slice(4, 6), 16) / 255;
@@ -122,12 +122,61 @@ function getPageDimensions(
 		: { width: base.w, height: base.h };
 }
 
-function toneColors(tone: StatusTone): { fill: string; progress: string } {
+interface PdfThemePalette {
+	bannerBg: string;
+	bannerFg: string;
+	bannerMuted: string;
+	tableHeaderBg: string;
+	tableHeaderFg: string;
+	zebra: string;
+	weekend: string;
+	accent: string;
+}
+
+function getPdfPalette(theme: ReportTheme, accentOverride?: string): PdfThemePalette {
+	const accent = normalizeHexColor(accentOverride, theme === "editorial" ? "#8b5a2b" : "#4f46e5");
+	if (theme === "minimal") {
+		return {
+			bannerBg: "#f1f5f9",
+			bannerFg: "#0f172a",
+			bannerMuted: "#475569",
+			tableHeaderBg: "#f1f5f9",
+			tableHeaderFg: "#0f172a",
+			zebra: "#f8fafc",
+			weekend: "#f1f5f9",
+			accent,
+		};
+	}
+	if (theme === "editorial") {
+		return {
+			bannerBg: "#3f3830",
+			bannerFg: "#fdfaf5",
+			bannerMuted: "#d6cbb8",
+			tableHeaderBg: "#3f3830",
+			tableHeaderFg: "#fdfaf5",
+			zebra: "#f7f3ec",
+			weekend: "#f3ece0",
+			accent,
+		};
+	}
+	return {
+		bannerBg: "#0f172a",
+		bannerFg: "#ffffff",
+		bannerMuted: "#cbd5e1",
+		tableHeaderBg: "#1e293b",
+		tableHeaderFg: "#f8fafc",
+		zebra: "#f8fafc",
+		weekend: "#f1f5f9",
+		accent,
+	};
+}
+
+function toneColors(tone: StatusTone, accent: string): { fill: string; progress: string } {
 	switch (tone) {
 		case "done":
 			return { fill: "#86efac", progress: "#059669" };
 		case "in-progress":
-			return { fill: "#a5b4fc", progress: "#4f46e5" };
+			return { fill: "#c7d2fe", progress: accent };
 		case "blocked":
 			return { fill: "#fcd34d", progress: "#d97706" };
 		case "overdue":
@@ -147,7 +196,6 @@ class PdfPageCanvas {
 		this.height = height;
 	}
 
-	// Converts top-down y to PDF bottom-up y.
 	private py(topY: number): number {
 		return this.height - topY;
 	}
@@ -177,11 +225,23 @@ class PdfPageCanvas {
 		);
 	}
 
-	diamond(cx: number, topCy: number, radius: number, hexColor: string): void {
+	diamond(cx: number, topCy: number, radius: number, hexColor: string, strokeHex?: string): void {
 		const y = this.py(topCy);
-		this.ops.push(
-			`${rgb(hexColor)} rg ${num(cx)} ${num(y + radius)} m ${num(cx + radius)} ${num(y)} l ${num(cx)} ${num(y - radius)} l ${num(cx - radius)} ${num(y)} l h f`,
-		);
+		const path = `${num(cx)} ${num(y + radius)} m ${num(cx + radius)} ${num(y)} l ${num(cx)} ${num(y - radius)} l ${num(cx - radius)} ${num(y)} l h`;
+		if (strokeHex) {
+			this.ops.push(`1.1 w ${rgb(strokeHex)} RG ${rgb(hexColor)} rg ${path} B`);
+		} else {
+			this.ops.push(`${rgb(hexColor)} rg ${path} f`);
+		}
+	}
+
+	circleDot(cx: number, topCy: number, r: number, hexColor: string): void {
+		// Approximate circle with square-cornered diamond/dot for clean crisp PDF vector rendering
+		this.fillRect(cx - r, topCy - r, r * 2, r * 2, hexColor);
+	}
+
+	image(name: string, x: number, topY: number, w: number, h: number): void {
+		this.ops.push(`q ${num(w)} 0 0 ${num(h)} ${num(x)} ${num(this.py(topY + h))} cm /${name} Do Q`);
 	}
 
 	text(
@@ -206,17 +266,24 @@ class PdfPageCanvas {
 function drawGanttSection(
 	canvas: PdfPageCanvas,
 	layout: GanttLayout,
+	palette: PdfThemePalette,
 	startX: number,
 	startY: number,
 	availableWidth: number,
 	maxHeight: number,
 	locale: ReportExportOptions["locale"],
+	flags: {
+		showWeekends: boolean;
+		showDependencies: boolean;
+		showCriticalPath: boolean;
+		showBaseline: boolean;
+	},
 ): number {
 	const headerH = 22;
 	const rowH = 16;
 	const maxBars = Math.max(1, Math.floor((maxHeight - headerH - 18) / rowH));
 	const bars = layout.bars.slice(0, maxBars);
-	const labelW = Math.min(165, availableWidth * 0.28);
+	const labelW = Math.min(170, availableWidth * 0.28);
 	const chartW = availableWidth - labelW;
 	const totalDays = Math.max(
 		1,
@@ -224,14 +291,20 @@ function drawGanttSection(
 	);
 	const boxHeight = headerH + bars.length * rowH + 6;
 
-	// Heading
 	canvas.text(startX, startY - 6, t(locale, "reportTimelineHeading"), 11, "#0f172a", true);
 
-	// Frame & header
-	canvas.fillRect(startX, startY, availableWidth, headerH, "#1e293b");
-	canvas.text(startX + 6, startY + 14, t(locale, "reportColItem"), 8, "#f8fafc", true);
+	// Weekend shading
+	if (flags.showWeekends) {
+		for (const band of layout.weekendBands) {
+			const bx = startX + labelW + (band.x / layout.timelineWidth) * chartW;
+			const bw = Math.max(1, (band.width / layout.timelineWidth) * chartW);
+			canvas.fillRect(bx, startY + headerH, bw, boxHeight - headerH, palette.weekend);
+		}
+	}
 
-	// Axis ticks (limit density so labels never collide)
+	canvas.fillRect(startX, startY, availableWidth, headerH, palette.tableHeaderBg);
+	canvas.text(startX + 6, startY + 14, t(locale, "reportColItem"), 8, palette.tableHeaderFg, true);
+
 	const step = Math.max(1, Math.ceil(layout.ticks.length / 8));
 	for (let i = 0; i < layout.ticks.length; i += 1) {
 		const tick = layout.ticks[i];
@@ -241,21 +314,37 @@ function drawGanttSection(
 		const tx = startX + labelW + frac * chartW;
 		canvas.line(tx, startY + headerH, tx, startY + boxHeight, "#e2e8f0", 0.4);
 		if (i % step === 0) {
-			canvas.text(tx + 3, startY + 14, tick.label, 7.2, "#cbd5e1", false);
+			canvas.text(tx + 3, startY + 14, tick.label, 7.2, palette.tableHeaderFg, false);
 		}
 	}
 
-	// Rows and bars
+	// Precompute bar geometry for arrows
+	const barCoords: Array<{ bx: number; bw: number; ry: number; barY: number; barH: number; isMilestone: boolean }> = [];
+	const hasAnyPriority = bars.some((b) => Boolean(b.priorityTone));
+
 	bars.forEach((bar, idx) => {
 		const ry = startY + headerH + idx * rowH;
 		if (idx % 2 === 1) {
-			canvas.fillRect(startX, ry, availableWidth, rowH, "#f8fafc");
+			canvas.fillRect(startX, ry, availableWidth, rowH, palette.zebra);
 		}
 		canvas.line(startX, ry + rowH, startX + availableWidth, ry + rowH, "#e2e8f0", 0.35);
+
+		if (bar.priorityTone) {
+			const dotHex =
+				bar.priorityTone === "high"
+					? "#ef4444"
+					: bar.priorityTone === "medium"
+						? "#f59e0b"
+						: bar.priorityTone === "low"
+							? "#94a3b8"
+							: palette.accent;
+			canvas.circleDot(startX + 8, ry + rowH / 2, 2.2, dotHex);
+		}
+		const textX = startX + (hasAnyPriority ? 15 : 6);
 		canvas.text(
-			startX + 6,
+			textX,
 			ry + 11,
-			truncateToWidth(bar.label, labelW - 12, 7.5),
+			truncateToWidth(bar.label, labelW - (hasAnyPriority ? 21 : 12), 7.5),
 			7.5,
 			"#0f172a",
 		);
@@ -265,21 +354,55 @@ function drawGanttSection(
 			((bar.endDate.getTime() - layout.minDate.getTime()) / 86_400_000 + 1) / totalDays;
 		const bx = startX + labelW + Math.max(0, startFrac) * chartW;
 		const bw = Math.max(4, Math.min(1, endFrac) * chartW - Math.max(0, startFrac) * chartW);
-		const colors = toneColors(bar.statusTone);
+		barCoords.push({ bx, bw, ry, barY: ry + 3, barH: rowH - 7, isMilestone: bar.isMilestone });
+	});
 
-		if (bar.isMilestone) {
-			canvas.diamond(bx + 4, ry + rowH / 2, 4.2, colors.progress);
+	// Dependency connectors behind bars
+	if (flags.showDependencies && layout.dependencies.length > 0) {
+		for (const dep of layout.dependencies) {
+			const fromC = barCoords[dep.fromIndex];
+			const toC = barCoords[dep.toIndex];
+			if (!fromC || !toC) continue;
+			const x1 = fromC.isMilestone ? fromC.bx + 8 : fromC.bx + fromC.bw;
+			const y1 = fromC.ry + rowH / 2;
+			const x2 = toC.bx;
+			const y2 = toC.ry + rowH / 2;
+			const stroke = dep.isConflict || (flags.showCriticalPath && dep.isCritical) ? "#dc2626" : "#94a3b8";
+			const midX = x2 >= x1 + 8 ? (x1 + x2) / 2 : x1 + 5;
+			canvas.line(x1, y1, midX, y1, stroke, 0.7, dep.isConflict);
+			canvas.line(midX, y1, midX, y2, stroke, 0.7, dep.isConflict);
+			canvas.line(midX, y2, x2, y2, stroke, 0.7, dep.isConflict);
+		}
+	}
+
+	// Render bars + baselines
+	bars.forEach((bar, idx) => {
+		const coords = barCoords[idx];
+		if (!coords) return;
+		const colors = toneColors(bar.statusTone, palette.accent);
+		const isCrit = flags.showCriticalPath && Boolean(bar.isCritical);
+
+		if (flags.showBaseline && bar.baselineStart && bar.baselineEnd) {
+			const bsf = (bar.baselineStart.getTime() - layout.minDate.getTime()) / 86_400_000 / totalDays;
+			const bef = ((bar.baselineEnd.getTime() - layout.minDate.getTime()) / 86_400_000 + 1) / totalDays;
+			const bpx = startX + labelW + Math.max(0, bsf) * chartW;
+			const bpw = Math.max(3, Math.min(1, bef) * chartW - Math.max(0, bsf) * chartW);
+			canvas.fillRect(bpx, coords.barY + coords.barH + 1, bpw, 2.2, "#94a3b8");
+		}
+
+		if (coords.isMilestone) {
+			canvas.diamond(coords.bx + 4, coords.ry + rowH / 2, 4.2, colors.progress, isCrit ? "#dc2626" : undefined);
 		} else {
-			const barY = ry + 3.5;
-			const barH = rowH - 7;
-			canvas.fillRect(bx, barY, bw, barH, colors.fill);
+			canvas.fillRect(coords.bx, coords.barY, coords.bw, coords.barH, colors.fill);
 			if (bar.progress > 0) {
-				canvas.fillRect(bx, barY, Math.max(2, (bw * bar.progress) / 100), barH, colors.progress);
+				canvas.fillRect(coords.bx, coords.barY, Math.max(2, (coords.bw * bar.progress) / 100), coords.barH, colors.progress);
+			}
+			if (isCrit) {
+				canvas.strokeRect(coords.bx, coords.barY, coords.bw, coords.barH, "#dc2626", 1.1);
 			}
 		}
 	});
 
-	// Divider & Today line
 	canvas.line(startX + labelW, startY, startX + labelW, startY + boxHeight, "#94a3b8", 0.7);
 	const todayFrac =
 		(layout.todayDate.getTime() - layout.minDate.getTime()) / 86_400_000 / totalDays;
@@ -293,6 +416,7 @@ function drawGanttSection(
 
 function drawTableHeader(
 	canvas: PdfPageCanvas,
+	palette: PdfThemePalette,
 	columns: NormalizedDataset["columns"],
 	colWidths: number[],
 	startX: number,
@@ -300,18 +424,30 @@ function drawTableHeader(
 	totalWidth: number,
 	headerHeight: number,
 ): void {
-	canvas.fillRect(startX, topY, totalWidth, headerHeight, "#1e293b");
+	canvas.fillRect(startX, topY, totalWidth, headerHeight, palette.tableHeaderBg);
 	let cx = startX;
 	columns.forEach((col, i) => {
 		const w = colWidths[i] ?? 60;
-		canvas.text(cx + 5, topY + headerHeight - 6, truncateToWidth(col.label, w - 10, 7.8, true), 7.8, "#ffffff", true);
+		canvas.text(
+			cx + 5,
+			topY + headerHeight - 6,
+			truncateToWidth(col.label, w - 10, 7.8, true),
+			7.8,
+			palette.tableHeaderFg,
+			true,
+		);
 		cx += w;
 	});
 }
 
-function assemblePdfBinary(pageStreams: string[], width: number, height: number): Uint8Array {
+function assemblePdfBinary(
+	pageStreams: string[],
+	width: number,
+	height: number,
+	logoJpeg?: PdfJpegImage | null,
+): Uint8Array {
 	const chunks: Uint8Array[] = [];
-	const offsets: number[] = [0]; // Object 0 is free
+	const offsets: number[] = [0];
 	let cursor = 0;
 
 	const pushAscii = (str: string) => {
@@ -330,12 +466,14 @@ function assemblePdfBinary(pageStreams: string[], width: number, height: number)
 	chunks.push(binaryComment);
 	cursor += binaryComment.length;
 
-	// Reserve object numbering:
-	// 1 = Catalog, 2 = Pages, 3 = Font Helvetica, 4 = Font Helvetica-Bold
-	// For each page i: content stream = 5 + i*2, page dict = 6 + i*2
+	// Object IDs: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, optional 5=Logo JPEG XObject
+	const hasLogo = Boolean(logoJpeg && logoJpeg.bytes.length > 0 && logoJpeg.width > 0 && logoJpeg.height > 0);
+	const logoObjNum = hasLogo ? 5 : 0;
+	const firstPageBase = hasLogo ? 6 : 5;
+
 	const pageObjNums: number[] = [];
 	for (let i = 0; i < pageStreams.length; i += 1) {
-		pageObjNums.push(6 + i * 2);
+		pageObjNums.push(firstPageBase + i * 2 + 1);
 	}
 
 	startObj(1);
@@ -352,11 +490,23 @@ function assemblePdfBinary(pageStreams: string[], width: number, height: number)
 	startObj(4);
 	pushAscii("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n");
 
+	if (hasLogo && logoJpeg) {
+		startObj(logoObjNum);
+		pushAscii(
+			`<< /Type /XObject /Subtype /Image /Width ${logoJpeg.width} /Height ${logoJpeg.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logoJpeg.bytes.length} >>\nstream\n`,
+		);
+		chunks.push(logoJpeg.bytes);
+		cursor += logoJpeg.bytes.length;
+		pushAscii("\nendstream\nendobj\n");
+	}
+
+	const xObjDict = hasLogo ? ` /XObject << /Im1 ${logoObjNum} 0 R >>` : "";
+
 	for (let i = 0; i < pageStreams.length; i += 1) {
 		const streamText = pageStreams[i] ?? "";
 		const streamBytes = encoder.encode(streamText);
-		const contentNum = 5 + i * 2;
-		const pageNum = 6 + i * 2;
+		const contentNum = firstPageBase + i * 2;
+		const pageNum = contentNum + 1;
 
 		startObj(contentNum);
 		pushAscii(`<< /Length ${streamBytes.length} >>\nstream\n`);
@@ -366,12 +516,12 @@ function assemblePdfBinary(pageStreams: string[], width: number, height: number)
 
 		startObj(pageNum);
 		pushAscii(
-			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(width)} ${num(height)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>\nendobj\n`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(width)} ${num(height)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xObjDict} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
 		);
 	}
 
 	const xrefOffset = cursor;
-	const totalObjects = 4 + pageStreams.length * 2 + 1;
+	const totalObjects = firstPageBase + pageStreams.length * 2;
 	pushAscii(`xref\n0 ${totalObjects}\n`);
 	pushAscii("0000000000 65535 f \n");
 	for (let i = 1; i < totalObjects; i += 1) {
@@ -392,8 +542,9 @@ function assemblePdfBinary(pageStreams: string[], width: number, height: number)
 }
 
 /**
- * Pure TypeScript vector PDF 1.4 report generator.
- * Works identically on desktop, iOS, and Android with zero external dependencies.
+ * Pure TypeScript vector PDF 1.4 report generator supporting themes, accent colors,
+ * embedded offline JPEG logo, templates, selective sections/columns, dependencies,
+ * critical path, baseline ghost bars, risks audit, and team workload breakdown.
  */
 export function buildPdfReport(
 	dataset: NormalizedDataset,
@@ -407,11 +558,20 @@ export function buildPdfReport(
 	const bottomLimit = height - 38;
 	const rowHeight = 16;
 	const tableHeaderHeight = 18;
+	const template = options.template ?? "executive";
+	const sections = options.sections ?? DEFAULT_REPORT_SECTIONS[template];
+	const palette = getPdfPalette(options.theme, options.accentColor);
 
 	const layout = buildGanttLayout(dataset, {
 		scale: options.zoomScale,
 		locale,
 		highlightOverdue: options.highlightOverdue,
+		showWeekends: options.showWeekends !== false,
+		today: options.today,
+	});
+	const insights = computeScheduleInsights(dataset, {
+		capacityThreshold: options.workloadCapacityThreshold ?? 2,
+		locale,
 		today: options.today,
 	});
 	const { kpis } = layout;
@@ -424,89 +584,226 @@ export function buildPdfReport(
 	const page1 = new PdfPageCanvas(width, height);
 	pages.push(page1);
 
-	// Hero banner
-	const bannerH = subtitle ? 62 : 48;
-	page1.fillRect(0, 0, width, bannerH, "#0f172a");
-	page1.text(margin, 26, truncateToWidth(title, contentW - 120, 17, true), 17, "#ffffff", true);
-	if (subtitle) {
-		page1.text(margin, 44, truncateToWidth(subtitle, contentW - 120, 9.5), 9.5, "#cbd5e1");
-	}
-	page1.text(width - margin - 115, 24, `${t(locale, "reportGeneratedOn")}`, 7, "#94a3b8");
-	page1.text(width - margin - 115, 36, generatedStr, 9, "#e2e8f0", true);
-
-	// KPI Strip
-	const kpiY = bannerH + 14;
-	const kpiH = 38;
-	const kpiGap = 8;
-	const kpiItems: Array<{ label: string; value: string; accent?: string }> = [
-		{ label: t(locale, "kpiTotal"), value: String(kpis.totalItems) },
-		{ label: t(locale, "kpiCompleted"), value: String(kpis.completedItems), accent: "#059669" },
-		{ label: t(locale, "kpiInProgress"), value: String(kpis.inProgressItems), accent: "#4f46e5" },
-		{ label: t(locale, "kpiOverdue"), value: String(kpis.overdueItems), accent: kpis.overdueItems > 0 ? "#dc2626" : "#0f172a" },
-		{ label: t(locale, "kpiAvgProgress"), value: `${kpis.averageProgress}%` },
-	];
-	const kpiW = (contentW - kpiGap * (kpiItems.length - 1)) / kpiItems.length;
-	kpiItems.forEach((item, idx) => {
-		const kx = margin + idx * (kpiW + kpiGap);
-		page1.fillRect(kx, kpiY, kpiW, kpiH, "#f8fafc");
-		page1.strokeRect(kx, kpiY, kpiW, kpiH, "#cbd5e1", 0.5);
-		page1.text(kx + 8, kpiY + 13, truncateToWidth(item.label, kpiW - 16, 7), 7, "#64748b");
-		page1.text(kx + 8, kpiY + 30, item.value, 14, item.accent ?? "#0f172a", true);
-	});
-
-	let yCursor = kpiY + kpiH + 22;
-
-	// Vector Gantt chart on page 1 if scheduled items exist
-	if (layout.bars.length > 0) {
-		const maxGanttH = Math.min(230, (height - yCursor - 80) * 0.62);
-		if (maxGanttH > 60) {
-			yCursor = drawGanttSection(page1, layout, margin, yCursor, contentW, maxGanttH, locale) + 22;
+	const ensureSpace = (active: PdfPageCanvas, yCursor: number, neededH: number): { page: PdfPageCanvas; y: number } => {
+		if (yCursor + neededH > bottomLimit) {
+			const next = new PdfPageCanvas(width, height);
+			pages.push(next);
+			return { page: next, y: margin + 12 };
 		}
+		return { page: active, y: yCursor };
+	};
+
+	// Hero banner with optional offline JPEG logo
+	const bannerH = subtitle ? 64 : 50;
+	page1.fillRect(0, 0, width, bannerH, palette.bannerBg);
+	page1.fillRect(0, bannerH, width, 3, palette.accent);
+
+	let textStartX = margin;
+	if (options.logoJpeg && options.logoJpeg.bytes.length > 0 && options.logoJpeg.width > 0 && options.logoJpeg.height > 0) {
+		const maxLogoH = 30;
+		const maxLogoW = 92;
+		const ratio = Math.min(maxLogoW / options.logoJpeg.width, maxLogoH / options.logoJpeg.height);
+		const lw = options.logoJpeg.width * ratio;
+		const lh = options.logoJpeg.height * ratio;
+		page1.fillRect(margin - 2, (bannerH - lh) / 2 - 2, lw + 4, lh + 4, "#ffffff");
+		page1.image("Im1", margin, (bannerH - lh) / 2, lw, lh);
+		textStartX = margin + lw + 14;
 	}
 
-	// Table section across as many pages as needed with repeating column headers
-	const columns = dataset.columns.length > 0
-		? dataset.columns
-		: [{ id: "file.name", label: t(locale, "reportColItem") }];
-	const colWeightSum = columns.reduce((acc, col, idx) => acc + (idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10))), 0);
-	const colWidths = columns.map((col, idx) => {
-		const weight = idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10));
-		return (weight / colWeightSum) * contentW;
-	});
+	page1.text(
+		textStartX,
+		26,
+		truncateToWidth(title, width - textStartX - margin - 115, 17, true),
+		17,
+		palette.bannerFg,
+		true,
+	);
+	if (subtitle) {
+		page1.text(
+			textStartX,
+			44,
+			truncateToWidth(subtitle, width - textStartX - margin - 115, 9.5),
+			9.5,
+			palette.bannerMuted,
+		);
+	}
+	page1.text(width - margin - 110, 24, t(locale, "reportGeneratedOn"), 7, palette.bannerMuted);
+	page1.text(width - margin - 110, 36, generatedStr, 9, palette.bannerFg, true);
 
 	let activePage = page1;
-	if (yCursor + tableHeaderHeight + rowHeight + 16 > bottomLimit) {
-		activePage = new PdfPageCanvas(width, height);
-		pages.push(activePage);
-		yCursor = margin + 12;
+	let yCursor = bannerH + 17;
+
+	// KPI strip
+	if (sections.includeKpis) {
+		const kpiH = 38;
+		const kpiGap = 8;
+		const healthColor =
+			insights.healthGrade === "good" ? "#059669" : insights.healthGrade === "warn" ? "#d97706" : "#dc2626";
+		const kpiItems: Array<{ label: string; value: string; accent?: string }> = [
+			{ label: t(locale, "kpiTotal"), value: String(kpis.totalItems) },
+			{ label: t(locale, "kpiCompleted"), value: String(kpis.completedItems), accent: "#059669" },
+			{ label: t(locale, "kpiInProgress"), value: String(kpis.inProgressItems), accent: palette.accent },
+			{ label: t(locale, "kpiOverdue"), value: String(kpis.overdueItems), accent: kpis.overdueItems > 0 ? "#dc2626" : "#0f172a" },
+			{ label: t(locale, "kpiAvgProgress"), value: `${kpis.averageProgress}%` },
+			{ label: t(locale, "insightsHealthScore"), value: `${insights.healthScore}/100`, accent: healthColor },
+		];
+		const kpiW = (contentW - kpiGap * (kpiItems.length - 1)) / kpiItems.length;
+		kpiItems.forEach((item, idx) => {
+			const kx = margin + idx * (kpiW + kpiGap);
+			activePage.fillRect(kx, yCursor, kpiW, kpiH, palette.zebra);
+			activePage.strokeRect(kx, yCursor, kpiW, kpiH, "#cbd5e1", 0.5);
+			activePage.text(kx + 7, yCursor + 13, truncateToWidth(item.label, kpiW - 14, 6.8), 6.8, "#64748b");
+			activePage.text(kx + 7, yCursor + 30, item.value, 13, item.accent ?? "#0f172a", true);
+		});
+		yCursor += kpiH + 22;
 	}
 
-	activePage.text(margin, yCursor - 5, t(locale, "reportDetailsHeading"), 11, "#0f172a", true);
-	drawTableHeader(activePage, columns, colWidths, margin, yCursor, contentW, tableHeaderHeight);
-	yCursor += tableHeaderHeight;
-
-	dataset.rows.forEach((row, ri) => {
-		if (yCursor + rowHeight > bottomLimit) {
-			activePage = new PdfPageCanvas(width, height);
-			pages.push(activePage);
-			yCursor = margin;
-			drawTableHeader(activePage, columns, colWidths, margin, yCursor, contentW, tableHeaderHeight);
-			yCursor += tableHeaderHeight;
+	// Vector Gantt section
+	if (sections.includeGantt && layout.bars.length > 0) {
+		const maxGanttH = Math.min(230, (height - yCursor - 76) * 0.65);
+		if (maxGanttH > 60) {
+			yCursor =
+				drawGanttSection(activePage, layout, palette, margin, yCursor, contentW, maxGanttH, locale, {
+					showWeekends: options.showWeekends !== false,
+					showDependencies: options.showDependencies !== false,
+					showCriticalPath: Boolean(options.showCriticalPath),
+					showBaseline: Boolean(options.showBaseline),
+				}) + 22;
 		}
-		if (ri % 2 === 1) {
-			activePage.fillRect(margin, yCursor, contentW, rowHeight, "#f8fafc");
-		}
-		activePage.line(margin, yCursor + rowHeight, margin + contentW, yCursor + rowHeight, "#e2e8f0", 0.35);
+	}
 
-		let cx = margin;
-		columns.forEach((col, ci) => {
-			const w = colWidths[ci] ?? 60;
-			const cellText = row.values[col.id] ?? "";
-			activePage.text(cx + 5, yCursor + 11, truncateToWidth(cellText, w - 10, 7.3), 7.3, "#0f172a");
-			cx += w;
+	// Schedule Health & Risks section
+	if (sections.includeRisks) {
+		const riskLines: string[] = [];
+		riskLines.push(`${t(locale, "insightsOverdueTitle")}: ${insights.overdueItems.length}`);
+		riskLines.push(`${t(locale, "insightsConflictsTitle")}: ${insights.conflictEdges.length}`);
+		riskLines.push(`${t(locale, "insightsCyclesTitle")}: ${insights.cycles.length}`);
+		riskLines.push(`${t(locale, "insightsCriticalTitle")}: ${insights.criticalChain.length}`);
+		riskLines.push(`${t(locale, "insightsSlippageTitle")}: ${insights.slippedItems.length}`);
+		riskLines.push(`${t(locale, "insightsOverloadTitle")}: ${insights.overloadedOwners.length}`);
+
+		const boxH = 42;
+		const placed = ensureSpace(activePage, yCursor, boxH + 18);
+		activePage = placed.page;
+		yCursor = placed.y;
+
+		activePage.text(margin, yCursor - 5, t(locale, "sectionRisksHeading"), 10.5, "#0f172a", true);
+		activePage.fillRect(margin, yCursor, contentW, boxH, palette.zebra);
+		activePage.strokeRect(margin, yCursor, contentW, boxH, "#cbd5e1", 0.5);
+
+		const colW = contentW / 3;
+		riskLines.forEach((line, idx) => {
+			const col = idx % 3;
+			const row = Math.floor(idx / 3);
+			activePage.text(margin + 10 + col * colW, yCursor + 15 + row * 16, truncateToWidth(line, colW - 18, 8), 8, "#0f172a");
 		});
-		yCursor += rowHeight;
-	});
+		yCursor += boxH + 22;
+	}
+
+	// Team Workload section
+	if (sections.includeWorkload && insights.workload.owners.length > 0) {
+		const needed = tableHeaderHeight + Math.min(4, insights.workload.owners.length) * rowHeight + 18;
+		const placed = ensureSpace(activePage, yCursor, needed);
+		activePage = placed.page;
+		yCursor = placed.y;
+
+		activePage.text(margin, yCursor - 5, t(locale, "tabWorkload"), 10.5, "#0f172a", true);
+		const wlCols = [
+			{ id: "owner", label: t(locale, "createOwnerLabel") },
+			{ id: "total", label: t(locale, "kpiTotal") },
+			{ id: "active", label: t(locale, "workloadActive") },
+			{ id: "done", label: t(locale, "kpiCompleted") },
+			{ id: "overdue", label: t(locale, "kpiOverdue") },
+			{ id: "peak", label: t(locale, "workloadPeak") },
+			{ id: "status", label: t(locale, "reportColStatus") },
+		];
+		const wlWidths = [contentW * 0.28, contentW * 0.1, contentW * 0.1, contentW * 0.12, contentW * 0.11, contentW * 0.13, contentW * 0.16];
+		drawTableHeader(activePage, palette, wlCols, wlWidths, margin, yCursor, contentW, tableHeaderHeight);
+		yCursor += tableHeaderHeight;
+
+		insights.workload.owners.forEach((owner, idx) => {
+			if (yCursor + rowHeight > bottomLimit) {
+				activePage = new PdfPageCanvas(width, height);
+				pages.push(activePage);
+				yCursor = margin;
+				drawTableHeader(activePage, palette, wlCols, wlWidths, margin, yCursor, contentW, tableHeaderHeight);
+				yCursor += tableHeaderHeight;
+			}
+			const isOver = owner.overloadedBuckets > 0;
+			if (isOver) {
+				activePage.fillRect(margin, yCursor, contentW, rowHeight, "#fee2e2");
+			} else if (idx % 2 === 1) {
+				activePage.fillRect(margin, yCursor, contentW, rowHeight, palette.zebra);
+			}
+			activePage.line(margin, yCursor + rowHeight, margin + contentW, yCursor + rowHeight, "#e2e8f0", 0.35);
+
+			const vals = [
+				owner.owner,
+				String(owner.total),
+				String(owner.active),
+				String(owner.completed),
+				String(owner.overdue),
+				String(owner.peakLoad),
+				isOver ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"),
+			];
+			let cx = margin;
+			vals.forEach((val, ci) => {
+				const w = wlWidths[ci] ?? 60;
+				activePage.text(cx + 5, yCursor + 11, truncateToWidth(val, w - 10, 7.5), 7.5, isOver && ci === 6 ? "#b91c1c" : "#0f172a");
+				cx += w;
+			});
+			yCursor += rowHeight;
+		});
+		yCursor += 20;
+	}
+
+	// Item details table across multiple pages
+	if (sections.includeTable) {
+		const rawCols =
+			options.selectedColumnIds && options.selectedColumnIds.length > 0
+				? dataset.columns.filter((c) => options.selectedColumnIds?.includes(c.id))
+				: dataset.columns;
+		const columns = rawCols.length > 0 ? rawCols : [{ id: "file.name", label: t(locale, "reportColItem") }];
+		const colWeightSum = columns.reduce(
+			(acc, col, idx) => acc + (idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10))),
+			0,
+		);
+		const colWidths = columns.map((col, idx) => {
+			const weight = idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10));
+			return (weight / colWeightSum) * contentW;
+		});
+
+		const placed = ensureSpace(activePage, yCursor, tableHeaderHeight + rowHeight + 16);
+		activePage = placed.page;
+		yCursor = placed.y;
+
+		activePage.text(margin, yCursor - 5, t(locale, "reportDetailsHeading"), 11, "#0f172a", true);
+		drawTableHeader(activePage, palette, columns, colWidths, margin, yCursor, contentW, tableHeaderHeight);
+		yCursor += tableHeaderHeight;
+
+		dataset.rows.forEach((row, ri) => {
+			if (yCursor + rowHeight > bottomLimit) {
+				activePage = new PdfPageCanvas(width, height);
+				pages.push(activePage);
+				yCursor = margin;
+				drawTableHeader(activePage, palette, columns, colWidths, margin, yCursor, contentW, tableHeaderHeight);
+				yCursor += tableHeaderHeight;
+			}
+			if (ri % 2 === 1) {
+				activePage.fillRect(margin, yCursor, contentW, rowHeight, palette.zebra);
+			}
+			activePage.line(margin, yCursor + rowHeight, margin + contentW, yCursor + rowHeight, "#e2e8f0", 0.35);
+
+			let cx = margin;
+			columns.forEach((col, ci) => {
+				const w = colWidths[ci] ?? 60;
+				const cellText = row.values[col.id] ?? "";
+				activePage.text(cx + 5, yCursor + 11, truncateToWidth(cellText, w - 10, 7.3), 7.3, "#0f172a");
+				cx += w;
+			});
+			yCursor += rowHeight;
+		});
+	}
 
 	// Footers with final page count
 	const totalPages = pages.length;
@@ -521,5 +818,6 @@ export function buildPdfReport(
 		pages.map((p) => p.buildStream()),
 		width,
 		height,
+		options.logoJpeg,
 	);
 }

@@ -4,6 +4,7 @@ import { buildGanttLayout } from "../gantt/layout";
 import { buildGanttSvgString } from "../gantt/svg-renderer";
 import { buildCsvReport } from "./csv";
 import { buildHtmlReport } from "./html";
+import { loadVaultLogo, renderSvgToPngBytes } from "./logo-loader";
 import { buildMarkdownReport } from "./markdown";
 import { buildPdfReport } from "./pdf";
 import { buildXlsxReport } from "./xlsx";
@@ -31,6 +32,8 @@ export function getExtensionForFormat(format: ExportFormat): string {
 			return "html";
 		case "svg":
 			return "svg";
+		case "png":
+			return "png";
 	}
 }
 
@@ -81,25 +84,38 @@ function buildUniquePath(app: App, folder: string, baseStem: string, ext: string
 	throw new Error("Could not determine a unique export filename.");
 }
 
+function filterDatasetForCsv(dataset: NormalizedDataset, options: ReportExportOptions): NormalizedDataset {
+	if (!options.selectedColumnIds || options.selectedColumnIds.length === 0) {
+		return dataset;
+	}
+	const cols = dataset.columns.filter((c) => options.selectedColumnIds?.includes(c.id));
+	if (cols.length === 0) {
+		return dataset;
+	}
+	return { ...dataset, columns: cols };
+}
+
 export function generateReportArtifact(
 	dataset: NormalizedDataset,
 	options: ReportExportOptions,
 ): string | Uint8Array {
 	switch (options.format) {
 		case "csv":
-			return buildCsvReport(dataset, {
+			return buildCsvReport(filterDatasetForCsv(dataset, options), {
 				includeBom: options.csvIncludeBom,
 				sanitizeFormulas: options.csvSanitizeFormulas,
 			});
 		case "markdown":
-			return buildMarkdownReport(dataset, options);
+			return buildMarkdownReport(filterDatasetForCsv(dataset, options), options);
 		case "html":
 			return buildHtmlReport(dataset, options);
-		case "svg": {
+		case "svg":
+		case "png": {
 			const layout = buildGanttLayout(dataset, {
 				scale: options.zoomScale,
 				locale: options.locale,
 				highlightOverdue: options.highlightOverdue,
+				showWeekends: options.showWeekends !== false,
 				today: options.today,
 			});
 			return buildGanttSvgString(
@@ -107,6 +123,13 @@ export function generateReportArtifact(
 				options.locale,
 				options.theme,
 				options.title.trim() || dataset.title,
+				{
+					showWeekends: options.showWeekends !== false,
+					showDependencies: options.showDependencies !== false,
+					showCriticalPath: Boolean(options.showCriticalPath),
+					showBaseline: Boolean(options.showBaseline),
+					accentColor: options.accentColor,
+				},
 			);
 		}
 		case "xlsx":
@@ -126,7 +149,28 @@ export async function exportReportToVault(
 	const ext = getExtensionForFormat(options.format);
 	const stem = sanitizeFilenameSegment(options.title.trim() || dataset.baseName || dataset.title);
 	const targetPath = buildUniquePath(app, folder, stem, ext);
-	const artifact = generateReportArtifact(dataset, options);
+
+	let hydratedOptions = options;
+	if (options.brandLogoPath && (options.format === "html" || options.format === "pdf")) {
+		const loaded = await loadVaultLogo(app, options.brandLogoPath);
+		if (loaded) {
+			hydratedOptions = {
+				...options,
+				logoDataUrl: loaded.dataUrl,
+				logoJpeg: loaded.jpeg,
+			};
+		}
+	}
+
+	const artifact = generateReportArtifact(dataset, hydratedOptions);
+
+	if (options.format === "png") {
+		const svgString = typeof artifact === "string" ? artifact : "";
+		const pngBytes = await renderSvgToPngBytes(svgString, 2);
+		const copy = new Uint8Array(pngBytes.byteLength);
+		copy.set(pngBytes);
+		return app.vault.createBinary(targetPath, copy.buffer);
+	}
 
 	if (typeof artifact === "string") {
 		return app.vault.create(targetPath, artifact);

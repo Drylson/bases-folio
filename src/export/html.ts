@@ -1,6 +1,13 @@
-import type { NormalizedDataset, ReportExportOptions, ReportTheme } from "../types";
+import {
+	DEFAULT_REPORT_SECTIONS,
+	normalizeHexColor,
+	type NormalizedDataset,
+	type ReportExportOptions,
+	type ReportTheme,
+} from "../types";
 import { t } from "../i18n";
 import { formatIsoDate } from "../gantt/date-parser";
+import { computeScheduleInsights } from "../gantt/insights";
 import { buildGanttLayout } from "../gantt/layout";
 import { buildGanttSvgString } from "../gantt/svg-renderer";
 
@@ -13,7 +20,8 @@ function escapeHtml(input: string): string {
 		.replace(/'/g, "&#39;");
 }
 
-function getThemeCss(theme: ReportTheme): string {
+function getThemeCss(theme: ReportTheme, accentOverride?: string): string {
+	const accent = normalizeHexColor(accentOverride, theme === "editorial" ? "#8b5a2b" : "#4f46e5");
 	if (theme === "minimal") {
 		return `
 :root {
@@ -24,7 +32,7 @@ function getThemeCss(theme: ReportTheme): string {
   --border: #cbd5e1;
   --text: #0f172a;
   --muted: #475569;
-  --accent: #0f172a;
+  --accent: ${accent};
   --kpi-bg: #f8fafc;
 }`;
 	}
@@ -38,7 +46,7 @@ function getThemeCss(theme: ReportTheme): string {
   --border: #d6cbb8;
   --text: #292524;
   --muted: #6c635a;
-  --accent: #8b5a2b;
+  --accent: ${accent};
   --kpi-bg: #f7f3ec;
 }`;
 	}
@@ -51,24 +59,34 @@ function getThemeCss(theme: ReportTheme): string {
   --border: #cbd5e1;
   --text: #0f172a;
   --muted: #64748b;
-  --accent: #4f46e5;
+  --accent: ${accent};
   --kpi-bg: #f8fafc;
 }`;
 }
 
 /**
  * Generates a fully self-contained, zero-external-dependency HTML executive report
- * with print-ready CSS, KPI cards, embedded vector SVG Gantt chart, and styled table.
+ * with print-ready CSS, offline logo support, accent theming, Health & Risk Radar,
+ * Team Workload summary, embedded SVG Gantt chart, and column-filtered table.
  */
 export function buildHtmlReport(
 	dataset: NormalizedDataset,
 	options: ReportExportOptions,
 ): string {
 	const { locale, theme } = options;
+	const template = options.template ?? "executive";
+	const sections = options.sections ?? DEFAULT_REPORT_SECTIONS[template];
+
 	const layout = buildGanttLayout(dataset, {
 		scale: options.zoomScale,
 		locale,
 		highlightOverdue: options.highlightOverdue,
+		showWeekends: options.showWeekends !== false,
+		today: options.today,
+	});
+	const insights = computeScheduleInsights(dataset, {
+		capacityThreshold: options.workloadCapacityThreshold ?? 2,
+		locale,
 		today: options.today,
 	});
 	const { kpis } = layout;
@@ -77,26 +95,110 @@ export function buildHtmlReport(
 	const footer = options.footer.trim() || t(locale, "reportFooterDefault");
 	const generatedStr = formatIsoDate(dataset.generatedAt);
 
+	const logoHtml =
+		options.logoDataUrl && options.logoDataUrl.startsWith("data:image/")
+			? `<img class="hero-logo" src="${escapeHtml(options.logoDataUrl)}" alt="Logo" />`
+			: "";
+
+	const kpiBlock = sections.includeKpis
+		? `<section class="kpis">
+    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiTotal"))}</div><div class="kpi-value">${kpis.totalItems}</div></div>
+    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiCompleted"))}</div><div class="kpi-value">${kpis.completedItems}</div></div>
+    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiInProgress"))}</div><div class="kpi-value">${kpis.inProgressItems}</div></div>
+    <div class="kpi kpi-overdue"><div class="kpi-label">${escapeHtml(t(locale, "kpiOverdue"))}</div><div class="kpi-value">${kpis.overdueItems}</div></div>
+    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiAvgProgress"))}</div><div class="kpi-value">${kpis.averageProgress}%</div></div>
+    <div class="kpi kpi-health-${insights.healthGrade}"><div class="kpi-label">${escapeHtml(t(locale, "insightsHealthScore"))}</div><div class="kpi-value">${insights.healthScore}/100</div></div>
+  </section>`
+		: "";
+
 	const svgBlock =
-		layout.bars.length > 0
+		sections.includeGantt && layout.bars.length > 0
 			? `<section class="section">
   <h2>${escapeHtml(t(locale, "reportTimelineHeading"))}</h2>
-  <div class="gantt-wrap">${buildGanttSvgString(layout, locale, theme)}</div>
+  <div class="gantt-wrap">${buildGanttSvgString(layout, locale, theme, undefined, {
+		showWeekends: options.showWeekends !== false,
+		showDependencies: options.showDependencies !== false,
+		showCriticalPath: Boolean(options.showCriticalPath),
+		showBaseline: Boolean(options.showBaseline),
+		accentColor: options.accentColor,
+	})}</div>
 </section>`
 			: "";
 
-	const headerCells = dataset.columns
-		.map((col) => `<th>${escapeHtml(col.label)}</th>`)
-		.join("");
+	const risksBlock = sections.includeRisks
+		? `<section class="section">
+  <h2>${escapeHtml(t(locale, "sectionRisksHeading"))}</h2>
+  <div class="risk-grid">
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsOverdueTitle"))}</span><strong>${insights.overdueItems.length}</strong></div>
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsConflictsTitle"))}</span><strong>${insights.conflictEdges.length}</strong></div>
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsCyclesTitle"))}</span><strong>${insights.cycles.length}</strong></div>
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsCriticalTitle"))}</span><strong>${insights.criticalChain.length}</strong></div>
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsSlippageTitle"))}</span><strong>${insights.slippedItems.length}</strong></div>
+    <div class="risk-card"><span>${escapeHtml(t(locale, "insightsOverloadTitle"))}</span><strong>${insights.overloadedOwners.length}</strong></div>
+  </div>
+</section>`
+		: "";
 
+	const workloadBlock =
+		sections.includeWorkload && insights.workload.owners.length > 0
+			? `<section class="section">
+  <h2>${escapeHtml(t(locale, "tabWorkload"))}</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>${escapeHtml(t(locale, "createOwnerLabel"))}</th>
+        <th>${escapeHtml(t(locale, "kpiTotal"))}</th>
+        <th>${escapeHtml(t(locale, "workloadActive"))}</th>
+        <th>${escapeHtml(t(locale, "kpiCompleted"))}</th>
+        <th>${escapeHtml(t(locale, "kpiOverdue"))}</th>
+        <th>${escapeHtml(t(locale, "workloadPeak"))}</th>
+        <th>${escapeHtml(t(locale, "reportColStatus"))}</th>
+      </tr></thead>
+      <tbody>
+        ${insights.workload.owners
+					.map(
+						(o) => `<tr class="${o.overloadedBuckets > 0 ? "row-overloaded" : ""}">
+          <td>${escapeHtml(o.owner)}</td>
+          <td>${o.total}</td>
+          <td>${o.active}</td>
+          <td>${o.completed}</td>
+          <td>${o.overdue}</td>
+          <td>${o.peakLoad}</td>
+          <td>${escapeHtml(o.overloadedBuckets > 0 ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"))}</td>
+        </tr>`,
+					)
+					.join("\n")}
+      </tbody>
+    </table>
+  </div>
+</section>`
+			: "";
+
+	const rawCols =
+		options.selectedColumnIds && options.selectedColumnIds.length > 0
+			? dataset.columns.filter((c) => options.selectedColumnIds?.includes(c.id))
+			: dataset.columns;
+	const columns = rawCols.length > 0 ? rawCols : dataset.columns;
+
+	const headerCells = columns.map((col) => `<th>${escapeHtml(col.label)}</th>`).join("");
 	const bodyRows = dataset.rows
 		.map((row) => {
-			const cells = dataset.columns
-				.map((col) => `<td>${escapeHtml(row.values[col.id] ?? "")}</td>`)
-				.join("");
+			const cells = columns.map((col) => `<td>${escapeHtml(row.values[col.id] ?? "")}</td>`).join("");
 			return `<tr>${cells}</tr>`;
 		})
 		.join("\n");
+
+	const tableBlock = sections.includeTable
+		? `<section class="section">
+    <h2>${escapeHtml(t(locale, "reportDetailsHeading"))}</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>${headerCells}</tr></thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
+    </div>
+  </section>`
+		: "";
 
 	return `<!doctype html>
 <html lang="${escapeHtml(locale)}">
@@ -105,7 +207,7 @@ export function buildHtmlReport(
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(title)}</title>
 <style>
-${getThemeCss(theme)}
+${getThemeCss(theme, options.accentColor)}
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -126,14 +228,26 @@ body {
 .hero {
   background: var(--header-bg);
   color: var(--header-fg);
-  padding: 28px 32px;
+  padding: 26px 32px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 4px solid var(--accent);
 }
-.hero h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
+.hero-logo {
+  max-height: 44px;
+  max-width: 140px;
+  background: #ffffff;
+  padding: 4px 6px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.hero h1 { margin: 0 0 6px; font-size: 25px; letter-spacing: -0.02em; }
 .hero .subtitle { margin: 0; opacity: 0.88; font-size: 14px; }
-.hero .meta { margin-top: 10px; font-size: 12px; opacity: 0.78; }
+.hero .meta { margin-top: 8px; font-size: 12px; opacity: 0.78; }
 .kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
   gap: 12px;
   padding: 20px 32px 0;
 }
@@ -146,8 +260,26 @@ body {
 .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .kpi-value { font-size: 22px; font-weight: 700; margin-top: 2px; color: var(--text); }
 .kpi-overdue .kpi-value { color: #dc2626; }
-.section { padding: 24px 32px; }
+.kpi-health-good .kpi-value { color: #059669; }
+.kpi-health-warn .kpi-value { color: #d97706; }
+.kpi-health-risk .kpi-value { color: #dc2626; }
+.section { padding: 22px 32px 8px; }
 .section h2 { margin: 0 0 12px; font-size: 16px; border-bottom: 2px solid var(--accent); padding-bottom: 6px; display: inline-block; }
+.risk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+.risk-card {
+  background: var(--kpi-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
 .gantt-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);
@@ -159,7 +291,9 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; background: #ff
 thead { background: var(--header-bg); color: var(--header-fg); display: table-header-group; }
 th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 tbody tr:nth-child(even) { background: rgba(100, 116, 139, 0.05); }
+tbody tr.row-overloaded { background: #fee2e2; }
 .footer {
+  margin-top: 18px;
   padding: 14px 32px;
   font-size: 11px;
   color: var(--muted);
@@ -171,7 +305,7 @@ tbody tr:nth-child(even) { background: rgba(100, 116, 139, 0.05); }
 @media print {
   body { padding: 0; background: #ffffff; }
   .sheet { border: none; border-radius: 0; max-width: none; }
-  .section { padding: 16px 0; break-inside: auto; }
+  .section { padding: 14px 0; break-inside: auto; }
   .gantt-wrap { break-inside: avoid; }
   tr { break-inside: avoid; }
 }
@@ -180,32 +314,19 @@ tbody tr:nth-child(even) { background: rgba(100, 116, 139, 0.05); }
 <body>
 <main class="sheet">
   <header class="hero">
-    <h1>${escapeHtml(title)}</h1>
-    ${subtitle ? `<p class="subtitle">${escapeHtml(subtitle)}</p>` : ""}
-    <div class="meta">${escapeHtml(t(locale, "reportGeneratedOn"))}: ${escapeHtml(generatedStr)} · ${escapeHtml(dataset.baseName)}</div>
+    ${logoHtml}
+    <div>
+      <h1>${escapeHtml(title)}</h1>
+      ${subtitle ? `<p class="subtitle">${escapeHtml(subtitle)}</p>` : ""}
+      <div class="meta">${escapeHtml(t(locale, "reportGeneratedOn"))}: ${escapeHtml(generatedStr)} · ${escapeHtml(dataset.baseName)}</div>
+    </div>
   </header>
 
-  <section class="kpis">
-    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiTotal"))}</div><div class="kpi-value">${kpis.totalItems}</div></div>
-    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiCompleted"))}</div><div class="kpi-value">${kpis.completedItems}</div></div>
-    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiInProgress"))}</div><div class="kpi-value">${kpis.inProgressItems}</div></div>
-    <div class="kpi kpi-overdue"><div class="kpi-label">${escapeHtml(t(locale, "kpiOverdue"))}</div><div class="kpi-value">${kpis.overdueItems}</div></div>
-    <div class="kpi"><div class="kpi-label">${escapeHtml(t(locale, "kpiAvgProgress"))}</div><div class="kpi-value">${kpis.averageProgress}%</div></div>
-  </section>
-
+  ${kpiBlock}
   ${svgBlock}
-
-  <section class="section">
-    <h2>${escapeHtml(t(locale, "reportDetailsHeading"))}</h2>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>${headerCells}</tr></thead>
-        <tbody>
-${bodyRows}
-        </tbody>
-      </table>
-    </div>
-  </section>
+  ${risksBlock}
+  ${workloadBlock}
+  ${tableBlock}
 
   <footer class="footer">
     <span>${escapeHtml(footer)}</span>

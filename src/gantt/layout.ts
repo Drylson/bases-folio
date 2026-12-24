@@ -1,8 +1,10 @@
 import type {
 	GanttBar,
+	GanttDependencyArrow,
 	GanttLayout,
 	GanttSummaryKpis,
 	GanttTick,
+	GanttWeekendBand,
 	NormalizedDataset,
 	NormalizedRow,
 	PriorityTone,
@@ -17,15 +19,16 @@ import {
 	normalizeToUtcDay,
 	toUtcDate,
 } from "./date-parser";
+import { computeCriticalPath, resolveDependencyGraph } from "./dependencies";
 import { detectCanonicalPriority } from "./schedule-validation";
 
 const MAX_TIMELINE_ROWS = 250;
-const LABEL_COL_WIDTH = 220;
+const LABEL_COL_WIDTH = 240;
 const HEADER_HEIGHT = 52;
 const ROW_HEIGHT = 36;
 const GROUP_HEADER_HEIGHT = 28;
 const BAR_HEIGHT = 20;
-const BOTTOM_PADDING = 20;
+const BOTTOM_PADDING = 24;
 
 const SHORT_MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SHORT_MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -34,6 +37,7 @@ export interface LayoutOptions {
 	scale: ZoomScale;
 	locale: ResolvedLocale;
 	highlightOverdue: boolean;
+	showWeekends?: boolean;
 	today?: Date;
 	maxRows?: number;
 }
@@ -51,7 +55,7 @@ function getIsoWeekNumber(date: Date): number {
 	return Math.ceil(((target.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
 }
 
-function getPixelsPerDay(scale: ZoomScale): number {
+export function getPixelsPerDay(scale: ZoomScale): number {
 	switch (scale) {
 		case "day":
 			return 34;
@@ -61,6 +65,8 @@ function getPixelsPerDay(scale: ZoomScale): number {
 			return 7.5;
 		case "quarter":
 			return 3.2;
+		case "year":
+			return 1.25;
 	}
 }
 
@@ -75,8 +81,11 @@ function startOfScaleWindow(date: Date, scale: ZoomScale): Date {
 	if (scale === "month") {
 		return toUtcDate(date.getUTCFullYear(), date.getUTCMonth(), 1) ?? date;
 	}
-	const qStartMonth = Math.floor(date.getUTCMonth() / 3) * 3;
-	return toUtcDate(date.getUTCFullYear(), qStartMonth, 1) ?? date;
+	if (scale === "quarter") {
+		const qStartMonth = Math.floor(date.getUTCMonth() / 3) * 3;
+		return toUtcDate(date.getUTCFullYear(), qStartMonth, 1) ?? date;
+	}
+	return toUtcDate(date.getUTCFullYear(), 0, 1) ?? date;
 }
 
 function endOfScaleWindow(date: Date, scale: ZoomScale): Date {
@@ -94,10 +103,44 @@ function endOfScaleWindow(date: Date, scale: ZoomScale): Date {
 		const lastDay = addUtcDays(toUtcDate(year, month, 1) ?? date, -1);
 		return addUtcDays(lastDay, 7);
 	}
-	const qEndMonth = Math.floor(date.getUTCMonth() / 3) * 3 + 3;
-	const year = date.getUTCFullYear() + Math.floor(qEndMonth / 12);
-	const month = qEndMonth % 12;
-	return toUtcDate(year, month, 1) ?? addUtcDays(date, 30);
+	if (scale === "quarter") {
+		const qEndMonth = Math.floor(date.getUTCMonth() / 3) * 3 + 3;
+		const year = date.getUTCFullYear() + Math.floor(qEndMonth / 12);
+		const month = qEndMonth % 12;
+		return toUtcDate(year, month, 1) ?? addUtcDays(date, 30);
+	}
+	return toUtcDate(date.getUTCFullYear() + 1, 0, 1) ?? addUtcDays(date, 180);
+}
+
+function buildWeekendBands(
+	minDate: Date,
+	maxDate: Date,
+	scale: ZoomScale,
+	pxPerDay: number,
+): GanttWeekendBand[] {
+	if (scale !== "day" && scale !== "week") {
+		return [];
+	}
+	const bands: GanttWeekendBand[] = [];
+	const totalDays = Math.max(0, diffUtcDays(minDate, maxDate));
+	for (let i = 0; i <= totalDays; i += 1) {
+		const cursor = addUtcDays(minDate, i);
+		const dow = cursor.getUTCDay();
+		if (dow === 6) {
+			const span = i + 1 <= totalDays ? 2 : 1;
+			bands.push({
+				x: Math.round(i * pxPerDay),
+				width: Math.max(1, Math.round(span * pxPerDay)),
+			});
+			i += 1;
+		} else if (dow === 0) {
+			bands.push({
+				x: Math.round(i * pxPerDay),
+				width: Math.max(1, Math.round(pxPerDay)),
+			});
+		}
+	}
+	return bands;
 }
 
 function buildTicks(
@@ -113,11 +156,9 @@ function buildTicks(
 	if (scale === "day") {
 		while (cursor.getTime() <= maxDate.getTime()) {
 			const x = diffUtcDays(minDate, cursor) * pxPerDay;
-			const label = `${cursor.getUTCDate()}`;
-			const subLabel = `${getShortMonth(cursor, locale)}`;
 			ticks.push({
-				label,
-				subLabel,
+				label: `${cursor.getUTCDate()}`,
+				subLabel: `${getShortMonth(cursor, locale)}`,
 				x,
 				width: pxPerDay,
 				date: new Date(cursor.getTime()),
@@ -168,23 +209,46 @@ function buildTicks(
 		return ticks;
 	}
 
-	// Quarter
+	if (scale === "quarter") {
+		while (cursor.getTime() <= maxDate.getTime()) {
+			const y = cursor.getUTCFullYear();
+			const q = Math.floor(cursor.getUTCMonth() / 3);
+			const nextQStartMonth = (q + 1) * 3;
+			const nextY = nextQStartMonth >= 12 ? y + 1 : y;
+			const nextM = nextQStartMonth % 12;
+			const nextCursor = toUtcDate(nextY, nextM, 1) ?? addUtcDays(cursor, 91);
+			const days = Math.max(1, diffUtcDays(cursor, nextCursor));
+			const x = diffUtcDays(minDate, cursor) * pxPerDay;
+			ticks.push({
+				label: `Q${q + 1}`,
+				subLabel: String(y),
+				x,
+				width: days * pxPerDay,
+				date: new Date(cursor.getTime()),
+				isMajor: q === 0,
+			});
+			cursor = nextCursor;
+		}
+		return ticks;
+	}
+
+	// Year scale: semi-annual ticks labeled cleanly by year + H1/H2
 	while (cursor.getTime() <= maxDate.getTime()) {
 		const y = cursor.getUTCFullYear();
-		const q = Math.floor(cursor.getUTCMonth() / 3);
-		const nextQStartMonth = (q + 1) * 3;
-		const nextY = nextQStartMonth >= 12 ? y + 1 : y;
-		const nextM = nextQStartMonth % 12;
-		const nextCursor = toUtcDate(nextY, nextM, 1) ?? addUtcDays(cursor, 91);
+		const m = cursor.getUTCMonth();
+		const isH1 = m < 6;
+		const nextCursor = isH1
+			? (toUtcDate(y, 6, 1) ?? addUtcDays(cursor, 182))
+			: (toUtcDate(y + 1, 0, 1) ?? addUtcDays(cursor, 183));
 		const days = Math.max(1, diffUtcDays(cursor, nextCursor));
 		const x = diffUtcDays(minDate, cursor) * pxPerDay;
 		ticks.push({
-			label: `Q${q + 1}`,
+			label: isH1 ? "H1" : "H2",
 			subLabel: String(y),
 			x,
 			width: days * pxPerDay,
 			date: new Date(cursor.getTime()),
-			isMajor: q === 0,
+			isMajor: isH1,
 		});
 		cursor = nextCursor;
 	}
@@ -291,6 +355,10 @@ export function buildGanttLayout(
 	const todayDate = normalizeToUtcDay(options.today ?? new Date());
 	const kpis = computeSummaryKpis(dataset, todayDate, options.highlightOverdue);
 	const maxRows = options.maxRows ?? MAX_TIMELINE_ROWS;
+	const showWeekends = options.showWeekends !== false;
+
+	const graph = resolveDependencyGraph(dataset.rows);
+	const criticalMap = computeCriticalPath(dataset.rows, graph.edges, graph.cyclicPaths);
 
 	const scheduled: Array<{
 		rowIndex: number;
@@ -326,23 +394,43 @@ export function buildGanttLayout(
 		if (item.endDate.getTime() > rawMax.getTime()) {
 			rawMax = item.endDate;
 		}
+		if (item.row.baselineStart) {
+			const bs = normalizeToUtcDay(item.row.baselineStart);
+			if (bs.getTime() < rawMin.getTime()) {
+				rawMin = bs;
+			}
+		}
+		if (item.row.baselineEnd) {
+			const be = normalizeToUtcDay(item.row.baselineEnd);
+			if (be.getTime() > rawMax.getTime()) {
+				rawMax = be;
+			}
+		}
 	}
 
 	const minDate = startOfScaleWindow(rawMin, options.scale);
 	let maxDate = endOfScaleWindow(rawMax, options.scale);
 
-	// Ensure a readable minimum range for tiny single-day charts
-	const minRangeDays = options.scale === "day" ? 14 : options.scale === "week" ? 28 : options.scale === "month" ? 60 : 120;
+	const minRangeDays =
+		options.scale === "day"
+			? 14
+			: options.scale === "week"
+				? 28
+				: options.scale === "month"
+					? 60
+					: options.scale === "quarter"
+						? 120
+						: 365;
 	if (diffUtcDays(minDate, maxDate) < minRangeDays) {
 		maxDate = addUtcDays(minDate, minRangeDays);
 	}
 
 	const pxPerDay = getPixelsPerDay(options.scale);
 	const ticks = buildTicks(minDate, maxDate, options.scale, options.locale, pxPerDay);
+	const weekendBands = showWeekends ? buildWeekendBands(minDate, maxDate, options.scale, pxPerDay) : [];
 	const totalDays = Math.max(1, diffUtcDays(minDate, maxDate) + 1);
 	const timelineWidth = Math.max(520, Math.round(totalDays * pxPerDay));
 
-	// Keep grouped order if the dataset has multiple named groups
 	const hasNamedGroups = dataset.groups.length > 1 || (dataset.groups.length === 1 && dataset.groups[0] !== "");
 	const groupMap = new Map<string, typeof visible>();
 	for (const item of visible) {
@@ -353,8 +441,11 @@ export function buildGanttLayout(
 	}
 
 	const bars: GanttBar[] = [];
+	const barIndexByPath = new Map<string, number>();
 	const groupHeaders: Array<{ label: string; y: number; count: number }> = [];
 	let currentY = HEADER_HEIGHT;
+	let hasAnyBaseline = false;
+	let criticalCount = 0;
 
 	for (const [groupLabel, items] of groupMap.entries()) {
 		if (groupLabel) {
@@ -380,6 +471,7 @@ export function buildGanttLayout(
 				? 0
 				: Math.round((barWidth * progress) / 100);
 			const y = currentY + Math.round((ROW_HEIGHT - BAR_HEIGHT) / 2);
+
 			const rawPriority = (item.row.priority ?? "").trim();
 			let priorityTone: PriorityTone = "";
 			if (rawPriority) {
@@ -391,6 +483,40 @@ export function buildGanttLayout(
 			}
 			const rawOwner = (item.row.owner ?? "").trim();
 
+			const cp = criticalMap.get(item.row.filePath);
+			const isCritical = Boolean(cp?.isCritical);
+			if (isCritical) {
+				criticalCount += 1;
+			}
+
+			// Baseline ghost bar calculation
+			let baselineStart = item.row.baselineStart ? normalizeToUtcDay(item.row.baselineStart) : null;
+			let baselineEnd = item.row.baselineEnd ? normalizeToUtcDay(item.row.baselineEnd) : null;
+			if (baselineStart && !baselineEnd) {
+				baselineEnd = baselineStart;
+			} else if (!baselineStart && baselineEnd) {
+				baselineStart = baselineEnd;
+			} else if (baselineStart && baselineEnd && baselineStart.getTime() > baselineEnd.getTime()) {
+				const tmp = baselineStart;
+				baselineStart = baselineEnd;
+				baselineEnd = tmp;
+			}
+
+			let baselineX: number | null = null;
+			let baselineWidth: number | null = null;
+			let varianceDays: number | null = null;
+			if (baselineStart && baselineEnd) {
+				hasAnyBaseline = true;
+				const baseOffset = diffUtcDays(minDate, baselineStart);
+				const baseDur = Math.max(1, diffUtcDays(baselineStart, baselineEnd) + 1);
+				baselineX = LABEL_COL_WIDTH + Math.round(baseOffset * pxPerDay);
+				baselineWidth = Math.max(8, Math.round(baseDur * pxPerDay));
+				varianceDays = diffUtcDays(baselineEnd, item.endDate);
+			}
+
+			const barIdx = bars.length;
+			barIndexByPath.set(item.row.filePath, barIdx);
+
 			bars.push({
 				rowIndex: item.rowIndex,
 				filePath: item.row.filePath,
@@ -401,6 +527,14 @@ export function buildGanttLayout(
 				priority: rawPriority,
 				priorityTone,
 				owner: rawOwner,
+				dependsOn: graph.resolvedByTarget.get(item.row.filePath) ?? [],
+				isCritical,
+				slackDays: cp?.slackDays,
+				baselineStart,
+				baselineEnd,
+				baselineX,
+				baselineWidth,
+				varianceDays,
 				startDate: item.startDate,
 				endDate: item.endDate,
 				durationDays,
@@ -418,6 +552,29 @@ export function buildGanttLayout(
 		}
 	}
 
+	const dependencies: GanttDependencyArrow[] = [];
+	let conflictCount = 0;
+	for (const edge of graph.edges) {
+		const fromIndex = barIndexByPath.get(edge.fromPath);
+		const toIndex = barIndexByPath.get(edge.toPath);
+		if (fromIndex === undefined || toIndex === undefined) {
+			continue;
+		}
+		const fromCritical = criticalMap.get(edge.fromPath)?.isCritical ?? false;
+		const toCritical = criticalMap.get(edge.toPath)?.isCritical ?? false;
+		if (edge.isConflict) {
+			conflictCount += 1;
+		}
+		dependencies.push({
+			fromFilePath: edge.fromPath,
+			toFilePath: edge.toPath,
+			fromIndex,
+			toIndex,
+			isConflict: edge.isConflict,
+			isCritical: fromCritical && toCritical,
+		});
+	}
+
 	const todayOffset = diffUtcDays(minDate, todayDate);
 	const todayX =
 		todayOffset >= 0 && todayOffset <= totalDays
@@ -426,6 +583,7 @@ export function buildGanttLayout(
 
 	return {
 		scale: options.scale,
+		pxPerDay,
 		minDate,
 		maxDate,
 		todayDate,
@@ -437,9 +595,15 @@ export function buildGanttLayout(
 		totalWidth: LABEL_COL_WIDTH + timelineWidth,
 		totalHeight: Math.max(HEADER_HEIGHT + 64, currentY + BOTTOM_PADDING),
 		ticks,
+		weekendBands,
+		dependencies,
 		bars,
 		groupHeaders,
 		kpis,
 		truncatedCount,
+		conflictCount,
+		criticalCount,
+		hasAnyBaseline,
+		cycles: graph.cycles,
 	};
 }

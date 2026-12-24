@@ -8,7 +8,13 @@ import {
 } from "obsidian";
 import type BasesFolioPlugin from "../main";
 import { t, type MessageKey } from "../i18n";
-import type { PdfOrientation, PdfPageSize, PluginLanguage, ReportTheme } from "../types";
+import {
+	normalizeHexColor,
+	type PdfOrientation,
+	type PdfPageSize,
+	type PluginLanguage,
+	type ReportTheme,
+} from "../types";
 import type { LicenseErrorCode } from "../license/verifier";
 
 function mapLicenseErrorKey(code?: LicenseErrorCode): MessageKey {
@@ -45,6 +51,10 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				return settings.exportFolder;
 			case "autoSyncScheduleFields":
 				return settings.autoSyncScheduleFields;
+			case "showWeekends":
+				return settings.showWeekends;
+			case "workloadCapacityThreshold":
+				return String(settings.workloadCapacityThreshold);
 			case "defaultReportTheme":
 				return settings.defaultReportTheme;
 			case "defaultPdfPageSize":
@@ -57,6 +67,10 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				return settings.brandSubtitle;
 			case "brandFooter":
 				return settings.brandFooter;
+			case "brandLogoPath":
+				return settings.brandLogoPath;
+			case "brandAccentColor":
+				return settings.brandAccentColor;
 			case "csvIncludeBom":
 				return settings.csvIncludeBom;
 			case "csvSanitizeFormulas":
@@ -91,6 +105,20 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				settings.autoSyncScheduleFields = Boolean(value);
 				await this.plugin.saveSettings();
 				return;
+			case "showWeekends":
+				settings.showWeekends = Boolean(value);
+				await this.plugin.saveSettings();
+				this.plugin.refreshActiveViews();
+				return;
+			case "workloadCapacityThreshold": {
+				const parsed = Number(value);
+				settings.workloadCapacityThreshold = Number.isFinite(parsed)
+					? Math.max(1, Math.min(20, Math.round(parsed)))
+					: 2;
+				await this.plugin.saveSettings();
+				this.plugin.refreshActiveViews();
+				return;
+			}
 			case "defaultReportTheme":
 				settings.defaultReportTheme = (typeof value === "string" ? value : "slate") as ReportTheme;
 				await this.plugin.saveSettings();
@@ -113,6 +141,17 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				return;
 			case "brandFooter":
 				settings.brandFooter = typeof value === "string" ? value : "";
+				await this.plugin.saveSettings();
+				return;
+			case "brandLogoPath":
+				settings.brandLogoPath = typeof value === "string" ? value.trim() : "";
+				await this.plugin.saveSettings();
+				return;
+			case "brandAccentColor":
+				settings.brandAccentColor = normalizeHexColor(
+					typeof value === "string" ? value : "#4f46e5",
+					"#4f46e5",
+				);
 				await this.plugin.saveSettings();
 				return;
 			case "csvIncludeBom":
@@ -161,6 +200,29 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				control: {
 					type: "toggle",
 					key: "autoSyncScheduleFields",
+				},
+			},
+			{
+				name: t(locale, "settingShowWeekendsName"),
+				desc: t(locale, "settingShowWeekendsDesc"),
+				control: {
+					type: "toggle",
+					key: "showWeekends",
+				},
+			},
+			{
+				name: t(locale, "settingWorkloadCapName"),
+				desc: t(locale, "settingWorkloadCapDesc"),
+				control: {
+					type: "dropdown",
+					key: "workloadCapacityThreshold",
+					options: {
+						"1": "1",
+						"2": "2",
+						"3": "3",
+						"4": "4",
+						"5": "5",
+					},
 				},
 			},
 			{
@@ -293,6 +355,24 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 							key: "brandFooter",
 						},
 					},
+					{
+						name: t(locale, "settingBrandLogoName"),
+						desc: t(locale, "settingBrandLogoDesc"),
+						control: {
+							type: "text",
+							key: "brandLogoPath",
+							placeholder: "Assets/logo.png",
+						},
+					},
+					{
+						name: t(locale, "settingBrandAccentName"),
+						desc: t(locale, "settingBrandAccentDesc"),
+						control: {
+							type: "text",
+							key: "brandAccentColor",
+							placeholder: "#4f46e5",
+						},
+					},
 				],
 			},
 			{
@@ -372,6 +452,31 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				toggle.setValue(settings.autoSyncScheduleFields).onChange(async (val) => {
 					settings.autoSyncScheduleFields = val;
 					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(t(locale, "settingShowWeekendsName"))
+			.setDesc(t(locale, "settingShowWeekendsDesc"))
+			.addToggle((toggle) => {
+				toggle.setValue(settings.showWeekends).onChange(async (val) => {
+					settings.showWeekends = val;
+					await this.plugin.saveSettings();
+					this.plugin.refreshActiveViews();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(t(locale, "settingWorkloadCapName"))
+			.setDesc(t(locale, "settingWorkloadCapDesc"))
+			.addDropdown((dropdown) => {
+				for (const n of ["1", "2", "3", "4", "5"]) {
+					dropdown.addOption(n, n);
+				}
+				dropdown.setValue(String(settings.workloadCapacityThreshold)).onChange(async (val) => {
+					settings.workloadCapacityThreshold = Math.max(1, Math.min(20, Number(val) || 2));
+					await this.plugin.saveSettings();
+					this.plugin.refreshActiveViews();
 				});
 			});
 
@@ -504,6 +609,30 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 					settings.brandFooter = val;
 					await this.plugin.saveSettings();
 				});
+			});
+
+		new Setting(containerEl)
+			.setName(t(locale, "settingBrandLogoName"))
+			.setDesc(t(locale, "settingBrandLogoDesc"))
+			.addText((text) => {
+				text.setPlaceholder("Assets/logo.png")
+					.setValue(settings.brandLogoPath)
+					.onChange(async (val) => {
+						settings.brandLogoPath = val.trim();
+						await this.plugin.saveSettings();
+					});
+			});
+
+		new Setting(containerEl)
+			.setName(t(locale, "settingBrandAccentName"))
+			.setDesc(t(locale, "settingBrandAccentDesc"))
+			.addText((text) => {
+				text.setPlaceholder("#4f46e5")
+					.setValue(settings.brandAccentColor)
+					.onChange(async (val) => {
+						settings.brandAccentColor = normalizeHexColor(val, "#4f46e5");
+						await this.plugin.saveSettings();
+					});
 			});
 
 		new Setting(containerEl).setName(t(locale, "sectionCsv")).setHeading();

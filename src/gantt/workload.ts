@@ -8,6 +8,7 @@ import {
 	normalizeToUtcDay,
 	toUtcDate,
 } from "./date-parser";
+import { parseAssigneesRaw } from "./schedule-validation";
 
 const SHORT_MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SHORT_MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -17,6 +18,8 @@ export interface WorkloadBucket {
 	subLabel: string;
 	start: Date;
 	end: Date;
+	startIso: string;
+	endIso: string;
 }
 
 export interface WorkloadTaskRef {
@@ -102,6 +105,8 @@ function buildBuckets(
 				subLabel: `${cursor.getUTCDate()} ${shortMonth(cursor, locale)}`,
 				start: cursor,
 				end,
+				startIso: formatIsoDate(cursor),
+				endIso: formatIsoDate(end),
 			});
 			cursor = addUtcDays(cursor, 7);
 		}
@@ -122,6 +127,8 @@ function buildBuckets(
 			subLabel: String(y),
 			start: cursor,
 			end,
+			startIso: formatIsoDate(cursor),
+			endIso: formatIsoDate(end),
 		});
 		cursor = nextStart;
 	}
@@ -151,8 +158,9 @@ function computePeakConcurrentInBucket(
 }
 
 /**
- * Computes per-owner workload capacity across weekly or monthly buckets.
- * Completed tasks are tracked in owner totals but excluded from active overload load.
+ * Computes per-assignee workload capacity across weekly or monthly buckets.
+ * Multi-assignee tasks credit every assigned person. Completed tasks are
+ * tracked in totals but excluded from active overload load.
  */
 export function computeWorkloadSummary(
 	dataset: NormalizedDataset,
@@ -176,7 +184,10 @@ export function computeWorkloadSummary(
 	let maxDate: Date | null = null;
 
 	for (const row of dataset.rows) {
-		const ownerName = (row.owner ?? "").trim() || unassignedLabel;
+		const parsedAssignees = parseAssigneesRaw(
+			row.assignees && row.assignees.length > 0 ? row.assignees : row.owner,
+		);
+		const assigneeNames = parsedAssignees.length > 0 ? parsedAssignees : [unassignedLabel];
 		const range = resolveRowRange(row.startDate, row.endDate);
 		const tone = classifyStatusTone(
 			row.status,
@@ -197,16 +208,20 @@ export function computeWorkloadSummary(
 			}
 		}
 
-		const bucket = ownerMap.get(ownerName) ?? [];
-		bucket.push({
+		const taskEntry: OwnerTaskItem = {
 			filePath: row.filePath,
 			fileName: row.fileName,
 			start: range?.start ?? null,
 			end: range?.end ?? null,
 			isDone,
 			isOverdue,
-		});
-		ownerMap.set(ownerName, bucket);
+		};
+
+		for (const personName of assigneeNames) {
+			const bucket = ownerMap.get(personName) ?? [];
+			bucket.push(taskEntry);
+			ownerMap.set(personName, bucket);
+		}
 	}
 
 	const rangeStart = minDate ?? today;

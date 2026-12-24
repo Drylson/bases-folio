@@ -1,7 +1,7 @@
 {
 	"id": "bases-folio",
 	"name": "Bases Folio",
-	"version": "2.0.0",
+	"version": "2.0.1",
 	"minAppVersion": "1.10.0",
 	"description": "Drag-and-resize Gantt timelines with dependencies, critical path, baseline variance, team workload, and branded PDF, Excel (.xlsx), HTML, SVG, PNG, and CSV reports for Bases.",
 	"author": "Drylson",

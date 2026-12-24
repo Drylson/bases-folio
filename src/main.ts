@@ -24,7 +24,7 @@ import {
 import { BasesFolioSettingTab } from "./settings/settings-tab";
 import { createStarterProjectBase } from "./templates/base-templates";
 import { BasesFolioView, type TrackedFieldSchema } from "./views/folio-bases-view";
-import { ProUpgradeModal } from "./views/modals";
+import { ProUpgradeModal, QuickGuideModal, QuickStartModal } from "./views/modals";
 
 interface RegisteredViewController {
 	refresh: () => void;
@@ -259,6 +259,14 @@ export default class BasesFolioPlugin extends Plugin {
 				this.openLicenseSettings();
 			},
 		});
+
+		this.addRibbonIcon(
+			"lucide-gantt-chart",
+			t(this.getLocale(), "ribbonTooltip"),
+			() => {
+				this.openQuickStartModal();
+			},
+		);
 
 		this.addSettingTab(new BasesFolioSettingTab(this.app, this));
 	}
@@ -501,7 +509,19 @@ export default class BasesFolioPlugin extends Plugin {
 		};
 	}
 
-	private async runCreateStarterBase(): Promise<void> {
+	public openQuickStartModal(): void {
+		new QuickStartModal(this.app, this.getLocale(), {
+			onCreateStarterBase: () => this.runCreateStarterBase(),
+			onOpenGuide: () => this.openQuickGuideModal(),
+			onOpenSettings: () => this.openLicenseSettings(),
+		}).open();
+	}
+
+	public openQuickGuideModal(): void {
+		new QuickGuideModal(this.app, this.getLocale()).open();
+	}
+
+	public async runCreateStarterBase(): Promise<void> {
 		const locale = this.getLocale();
 		const created = await createStarterProjectBase(this.app, locale);
 		new Notice(t(locale, "starterNoticeCreated", { path: created.path }));

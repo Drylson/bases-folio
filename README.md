@@ -10,16 +10,17 @@
 
 ## English
 
-**Bases Folio v2.0** turns Obsidian's core **Bases** plugin into a complete, local-first **project planning and executive client reporting suite** (`bases-folio-timeline`). Everything runs **100% offline** in your vault — zero servers, zero telemetry, zero accounts, and full desktop + mobile support (`isDesktopOnly: false`).
+**Bases Folio v2.0.1** turns Obsidian's core **Bases** plugin into a complete, local-first **project planning and executive client reporting suite** (`bases-folio-timeline`). Everything runs **100% offline** in your vault — zero servers, zero telemetry, zero accounts, and full desktop + mobile support (`isDesktopOnly: false`).
 
-### What's new in v2.0
+### What's new in v2.0 / v2.0.1
 
 - **Sticky Two-Pane Drag & Resize Gantt:** drag any task bar or milestone diamond to reschedule, drag left/right edges to resize with live date tooltips and non-inverted clamping, jump straight to **Today**, shade weekends, and **Undo / Redo** multi-note changes in 1 click.
-- **Dependencies, Critical Path (CPM) & Cascade Rescheduling:** render orthogonal `depends_on` arrows with automatic overlap conflict detection and circular dependency protection; highlight the Critical Path in 1 click; preview and apply **1-click Cascade** shifts preserving task durations.
-- **Baseline Snapshots (Plan vs. Actual):** save a baseline snapshot across your Base and overlay ghost bars plus `+Xd` / `-Xd` slippage badges directly on the timeline and reports.
-- **Team Workload Heatmap (`Workload` tab):** visualize concurrent active tasks per owner across weekly/monthly buckets, flag overloaded weeks automatically, and click any cell to inspect and edit affected tasks.
-- **Schedule Health & Risk Audit (`Insights` tab):** live **0–100 Health Score**, overdue items, dependency conflicts, cycles, missing references, baseline slippage, overloaded owners, and 1-click Cascade repair.
-- **Inline Quick Filters & Dependencies Picker:** live search + Status, Priority, and Owner filters right inside the view, plus checkbox dependency selection in Create/Edit modals.
+- **Dependencies, Critical Path (CPM) & Cascade Rescheduling:** render orthogonal `depends_on` arrows with automatic overlap conflict detection and circular dependency protection; highlight the **Critical Path** with distinct **cyan** outlines (zero red conflict confusion); preview and apply **1-click Cascade** shifts preserving task durations.
+- **Multi-Assignee Support & Distinct Visual Language:** assign one or several people per task (`Alex, Jordan` or YAML list), filter by any individual assignee, and read priority vs. status at a glance using directional shapes (`▲` High pink, `▬` Medium blue, `▼` Low gray) separated from status dots.
+- **Baseline Snapshots (Plan vs. Actual):** save a baseline snapshot across your Base and overlay slim gray baseline bars plus `+Xd` / `-Xd` slippage badges directly on the timeline and reports.
+- **Team Workload Heatmap (`Workload` tab):** visualize **max simultaneous active tasks per day** per assignee across weekly/monthly buckets with explicit color legend, `Active / Total`, `Peak/day`, and `Status` columns — click any cell to inspect both peak concurrent load and every task touching that period.
+- **Transparent Schedule Health & Risk Audit (`Insights` tab):** live **0–100 Health Score** with **visible point-deduction chips** (`Starts at 100 · ...`), plain-language card descriptions, overdue items, dependency conflicts, cycles, missing references, baseline slippage, overloaded assignees, and 1-click Cascade repair.
+- **Beginner-Friendly Onboarding:** click the **left Ribbon icon** or **Settings → Create starter base** (no `Ctrl/Cmd+P` needed), hover any toolbar button for tooltips, or open the built-in **`? Guide`** modal anytime.
 - **Executive Report Studio:** 3 report templates (*Executive client summary*, *Delay and risk audit*, *Full project roadmap*), selective sections and columns, offline **vault logo embedding** (PNG/JPEG/WebP/SVG), custom accent colors, crisp **2x PNG** chart exports, upgraded **vector PDF** (with logo, Gantt, risks, workload, repeating headers), and **3-sheet Excel (`.xlsx`)** workbooks with **live `COUNTA` / `COUNTIF` / `AVERAGE` / `SUM` / `MAX` formulas**.
 
 ### Free vs. Pro
@@ -27,15 +28,15 @@
 | Feature | Free | Pro ($19.99 one-time) |
 | :--- | :---: | :---: |
 | Sticky drag-and-resize Gantt (`Week` & `Month` zoom, `Today`, `Undo`/`Redo`) | Included | Included |
-| Weekend shading, priority dots, owner pills, quick search & filters | Included | Included |
+| Weekend shading, directional priority icons, multi-assignee pills, quick filters | Included | Included |
 | Dependency arrows (`depends_on`) & conflict warnings + checkbox picker | Included | Included |
 | Create/Edit/Delete tasks with native date pickers, synced status/progress & Table auto-sync | Included | Included |
-| 6-task bilingual (EN/ES) starter project base generator | Included | Included |
+| Left Ribbon quick-start, `? Guide`, and 6-task bilingual (EN/ES) starter project generator | Included | Included |
 | RFC 4180 **CSV** export (UTF-8 BOM + formula protection) & **Markdown / Mermaid** brief | Included | Included |
-| **Critical Path (CPM)** highlight & **1-click Cascade** rescheduling | — | Included |
+| **Critical Path (CPM)** cyan highlight & **1-click Cascade** rescheduling | — | Included |
 | **Baseline** snapshot (`Save baseline`), ghost bars & variance badges | — | Included |
 | **Team Workload** capacity heatmap tab & clickable overload drawer | — | Included |
-| **Schedule Health & Risk Audit** (`Insights`) tab with 0–100 score | — | Included |
+| **Schedule Health & Risk Audit** (`Insights`) tab with transparent 0–100 score | — | Included |
 | **Report Studio**: 3 templates, section/column toggles, **offline logo & accent color** | — | Included |
 | Multi-page vector **PDF** report (with logo, Gantt, risks, workload) | — | Included |
 | **3-sheet styled Excel (`.xlsx`)** with live formulas + Team Workload sheet | — | Included |
@@ -63,9 +64,9 @@
 
 ### Quick start
 
-1. Run **Create starter project base** from the Command Palette (`Ctrl/Cmd+P`) to generate a 6-task `.base` showcase with dependencies, an intentional overlap for Cascade preview, baseline variance, and a busy team week.
+1. Click the **Bases Folio icon** in the left Obsidian ribbon — or click **Create starter base** in **Settings → Bases Folio** (also available via Command Palette `Ctrl/Cmd+P`).
 2. Or open any existing `.base` file → switch layout to **Timeline and report**.
-3. Drag bars or resize edges right on the timeline, toggle **Critical path** / **Baseline**, explore **Workload** and **Insights**, or click **Studio** to export branded PDF, 3-sheet Excel, HTML, SVG, or 2x PNG reports.
+3. Drag bars or resize edges right on the timeline, click **`? Guide`** for a quick overview, toggle **Critical path** / **Baseline**, explore **Workload** and **Insights**, or click **Studio** to export branded PDF, 3-sheet Excel, HTML, SVG, or 2x PNG reports.
 
 ### Development
 
@@ -81,16 +82,17 @@ npm run build
 
 ## Español
 
-**Bases Folio v2.0** convierte el plugin oficial **Bases** de Obsidian en una **suite profesional completa de planificación de proyectos e informes ejecutivos para clientes** (`bases-folio-timeline`). Todo funciona **100% en local y sin conexión**, sin servidores, sin telemetría, sin cuentas y compatible con escritorio, iOS y Android (`isDesktopOnly: false`).
+**Bases Folio v2.0.1** convierte el plugin oficial **Bases** de Obsidian en una **suite profesional completa de planificación de proyectos e informes ejecutivos para clientes** (`bases-folio-timeline`). Todo funciona **100% en local y sin conexión**, sin servidores, sin telemetría, sin cuentas y compatible con escritorio, iOS y Android (`isDesktopOnly: false`).
 
-### Novedades de v2.0
+### Novedades de v2.0 / v2.0.1
 
 - **Gantt interactivo de doble panel fijo (arrastrar y redimensionar):** arrastra barras o hitos para mover fechas, estira los bordes izquierdo/derecho con tooltip en vivo y bloqueo contra fechas invertidas, salta a **Hoy**, sombrea fines de semana y usa **Deshacer / Rehacer** en 1 clic.
-- **Dependencias, Ruta Crítica (CPM) y Cascada en 1 clic:** flechas `depends_on` con detección de conflictos y ciclos, resaltado automático de la ruta crítica y reprogramación en cascada conservando la duración exacta de cada tarea.
-- **Línea base (Plan original vs. Realidad):** guarda una foto de las fechas iniciales y muestra barras fantasma + desviaciones (`+4d` / `-2d`) tanto en el cronograma como en los informes.
-- **Mapa de Carga por Equipo (pestaña `Carga`):** visualiza tareas activas simultáneas por responsable, detecta semanas saturadas y pulsa cualquier celda para abrir o editar sus tareas.
-- **Auditoría de Salud y Riesgos (pestaña `Salud`):** puntuación **0–100**, vencimientos, conflictos de dependencia, ciclos, enlaces rotos, desviaciones de línea base, responsables saturados y corrección en cascada en 1 clic.
-- **Filtros rápidos y selector de dependencias:** buscador instantáneo + filtros por estado, prioridad y responsable, y selector con casillas para dependencias al crear o editar tareas.
+- **Dependencias, Ruta Crítica (CPM) y Cascada en 1 clic:** flechas `depends_on` con detección de conflictos y ciclos, resaltado automático de la **ruta crítica en cian** (sin confundirse con el rojo de conflictos) y reprogramación en cascada conservando la duración exacta de cada tarea.
+- **Múltiples personas asignadas y colores sin colisiones:** asigna una o varias personas por tarea (`Lucía, Mateo` o lista YAML), filtra por cualquiera individualmente y distingue prioridad vs. estado mediante formas direccionales (`▲` Alta rosa, `▬` Media azul, `▼` Baja gris).
+- **Línea base (Plan original vs. Realidad):** guarda una foto de las fechas iniciales y muestra barras grises finas + desviaciones (`+4d` / `-2d`) tanto en el cronograma como en los informes.
+- **Mapa de Carga por Equipo (pestaña `Carga`):** visualiza el **pico máximo de tareas activas simultáneas en un mismo día** por persona, con leyenda de colores, columnas `Activas / Total`, `Pico/día` y `Estado`, y cajón desplegable explicando pico/día y total del periodo.
+- **Auditoría de Salud y Riesgos (pestaña `Salud`):** puntuación **0–100** con **desglose visible de restas** (`Empieza en 100 · ...`), descripciones claras en cada tarjeta, vencimientos, conflictos, ciclos, enlaces rotos, desviaciones de línea base, personas sobrecargadas y corrección en cascada en 1 clic.
+- **Inicio fácil sin comandos:** usa el **icono de la barra lateral izquierda** o el botón **Crear base de ejemplo** en Ajustes (además de `Ctrl/Cmd+P`), pasa el ratón por los botones para ver ayuda y abre **`? Guía`** cuando quieras.
 - **Estudio de Informes Ejecutivos:** 3 plantillas, selector de secciones y columnas, **logo propio offline** desde tu bóveda, color de acento personalizable, exportación **PNG 2x**, **PDF vectorial** mejorado (con logo, Gantt, riesgos y carga) y **Excel (`.xlsx`) de 3 hojas con fórmulas reales** (`COUNTA`, `COUNTIF`, `AVERAGE`, `SUM`, `MAX`).
 
 ### Gratis vs. Pro
@@ -98,15 +100,15 @@ npm run build
 | Función | Gratis | Pro ($19.99 pago único) |
 | :--- | :---: | :---: |
 | Gantt arrastrable/redimensionable (`Semana` y `Mes`, `Hoy`, `Deshacer`/`Rehacer`) | Incluida | Incluida |
-| Fines de semana, puntos de prioridad, responsable, filtros rápidos | Incluida | Incluida |
+| Fines de semana, iconos direccionales de prioridad, asignados múltiples y filtros rápidos | Incluida | Incluida |
 | Flechas de dependencia (`depends_on`), conflictos y selector con casillas | Incluida | Incluida |
 | Crear/Editar/Eliminar tareas con calendarios, sincronización Tabla y auto-sync | Incluida | Incluida |
-| Base de ejemplo bilingüe (EN/ES) con 6 tareas listas para probar todo | Incluida | Incluida |
+| Icono lateral de inicio rápido, `? Guía` y base de ejemplo bilingüe (EN/ES) con 6 tareas | Incluida | Incluida |
 | Exportación **CSV** RFC 4180 (BOM UTF-8 + antifórmulas) y **Markdown / Mermaid** | Incluida | Incluida |
-| **Ruta Crítica (CPM)** y reprogramación en **Cascada (1 clic)** | — | Incluida |
+| **Ruta Crítica (CPM)** en cian y reprogramación en **Cascada (1 clic)** | — | Incluida |
 | **Línea base** (`Guardar base`), barras fantasma y desviaciones | — | Incluida |
-| Pestaña **Carga** (mapa de calor por equipo y cajón de tareas) | — | Incluida |
-| Pestaña **Salud** (auditoría de riesgos y puntuación 0–100) | — | Incluida |
+| Pestaña **Carga** (mapa de calor por persona y cajón de tareas) | — | Incluida |
+| Pestaña **Salud** (auditoría de riesgos y puntuación 0–100 transparente) | — | Incluida |
 | **Estudio de Informes**: 3 plantillas, secciones/columnas, **logo offline y color** | — | Incluida |
 | Informe **PDF vectorial** (logo, Gantt, riesgos, carga y multipágina) | — | Incluida |
 | **Excel (`.xlsx`) de 3 hojas** con fórmulas vivas + hoja de Carga | — | Incluida |

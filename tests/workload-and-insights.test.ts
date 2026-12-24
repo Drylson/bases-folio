@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { toUtcDate } from "../src/gantt/date-parser";
 import { computeScheduleInsights } from "../src/gantt/insights";
+import { formatAssigneesInput, parseAssigneesRaw } from "../src/gantt/schedule-validation";
 import { computeWorkloadSummary } from "../src/gantt/workload";
 import type { NormalizedDataset } from "../src/types";
 
@@ -116,5 +117,74 @@ describe("workload capacity and schedule insights", () => {
 		expect(insights.slippedItems[0]?.varianceDays).toBe(4);
 		expect(insights.overloadedOwners).toEqual(["Alex"]);
 		expect(insights.unscheduledItems.length).toBe(1);
+		const totalPenalty = insights.scoreBreakdown.reduce((acc, item) => acc + item.penalty, 0);
+		expect(Math.max(0, 100 - totalPenalty)).toBe(insights.healthScore);
+		expect(insights.scoreBreakdown.map((b) => b.kind)).toContain("overdue");
+		expect(insights.scoreBreakdown.map((b) => b.kind)).toContain("conflicts");
+		expect(insights.scoreBreakdown.map((b) => b.kind)).toContain("overload");
+	});
+
+	it("splits multi-assignee tasks and credits every assigned person", () => {
+		const ds: NormalizedDataset = {
+			title: "Shared Plan",
+			baseName: "Shared Plan",
+			generatedAt: toUtcDate(2026, 11, 24)!,
+			columns: [{ id: "file.name", label: "Item" }],
+			groups: [""],
+			rows: [
+				{
+					filePath: "S1.md",
+					fileName: "Shared task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2026, 11, 28),
+					endDate: toUtcDate(2026, 11, 30),
+					progress: 25,
+					status: "In progress",
+					owner: "Alex, Jordan",
+					assignees: ["Alex", "Jordan"],
+					isMilestone: false,
+				},
+				{
+					filePath: "S2.md",
+					fileName: "Follow-up task",
+					groupKey: "",
+					values: {},
+					rawValues: {},
+					startDate: toUtcDate(2027, 0, 2),
+					endDate: toUtcDate(2027, 0, 3),
+					progress: 0,
+					status: "Planned",
+					owner: "Alex",
+					assignees: ["Alex"],
+					isMilestone: false,
+				},
+			],
+		};
+
+		const wl = computeWorkloadSummary(ds, {
+			capacityThreshold: 2,
+			locale: "en",
+			today: toUtcDate(2026, 11, 28)!,
+		});
+		expect(wl.owners.map((o) => o.owner)).toEqual(["Alex", "Jordan"]);
+		const alex = wl.owners.find((o) => o.owner === "Alex")!;
+		const jordan = wl.owners.find((o) => o.owner === "Jordan")!;
+		expect(alex.total).toBe(2);
+		expect(jordan.total).toBe(1);
+		// Week W53 (2026-12-28 to 2027-01-03): 2 tasks touch the week, peak concurrent on any single day is 1
+		expect(wl.buckets[0]?.startIso).toBe("2026-12-28");
+		expect(wl.buckets[0]?.endIso).toBe("2027-01-03");
+		expect(alex.cells[0]?.taskCount).toBe(2);
+		expect(alex.cells[0]?.peakConcurrent).toBe(1);
+	});
+
+	it("parses and formats single and multi-assignee inputs safely", () => {
+		expect(parseAssigneesRaw("Alex, Jordan; alex, , \"Maya\"")).toEqual(["Alex", "Jordan", "Maya"]);
+		expect(parseAssigneesRaw(["Lucía", "Mateo"])).toEqual(["Lucía", "Mateo"]);
+		expect(parseAssigneesRaw({ data: ["Ana", "Luis"] })).toEqual(["Ana", "Luis"]);
+		expect(parseAssigneesRaw(null)).toEqual([]);
+		expect(formatAssigneesInput(["Alex", " ", "Jordan"])).toBe("Alex, Jordan");
 	});
 });

@@ -430,3 +430,69 @@ export function sanitizeNoteFileName(rawTitle: string): string {
 		.replace(/^[.\s]+|[.\s]+$/g, "");
 	return cleaned || "Untitled task";
 }
+
+/**
+ * Parses single or multi-assignee values from YAML lists, comma/semicolon strings,
+ * or Bases ListValue objects into a trimmed, deduplicated array of names.
+ */
+export function parseAssigneesRaw(raw: unknown): string[] {
+	if (raw === null || raw === undefined) {
+		return [];
+	}
+
+	const out: string[] = [];
+	const pushUnique = (val: string) => {
+		let cleaned = val.trim();
+		if (
+			(cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+			(cleaned.startsWith("'") && cleaned.endsWith("'"))
+		) {
+			cleaned = cleaned.slice(1, -1).trim();
+		}
+		const lower = cleaned.toLowerCase();
+		if (!cleaned || lower === "null" || lower === "undefined") {
+			return;
+		}
+		if (!out.some((existing) => existing.toLowerCase() === lower)) {
+			out.push(cleaned);
+		}
+	};
+
+	const visit = (item: unknown) => {
+		if (item === null || item === undefined) {
+			return;
+		}
+		if (Array.isArray(item)) {
+			for (const entry of item) {
+				visit(entry);
+			}
+			return;
+		}
+		if (typeof item === "string") {
+			for (const part of item.split(/[,;]/)) {
+				pushUnique(part);
+			}
+			return;
+		}
+		if (typeof item === "object") {
+			const candidate = item as { data?: unknown; toString?: () => string };
+			if (Array.isArray(candidate.data)) {
+				visit(candidate.data);
+				return;
+			}
+			if (typeof candidate.toString === "function") {
+				const str = candidate.toString();
+				if (str && str !== "[object Object]") {
+					visit(str);
+				}
+			}
+		}
+	};
+
+	visit(raw);
+	return out;
+}
+
+export function formatAssigneesInput(assignees: string[]): string {
+	return assignees.map((a) => a.trim()).filter(Boolean).join(", ");
+}

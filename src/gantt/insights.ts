@@ -31,9 +31,16 @@ export interface SlippedBaselineItem {
 	varianceDays: number;
 }
 
+export interface HealthDeduction {
+	kind: "overdue" | "conflicts" | "cycles" | "overload" | "slippage" | "unscheduled";
+	count: number;
+	penalty: number;
+}
+
 export interface ScheduleInsights {
 	healthScore: number;
 	healthGrade: "good" | "warn" | "risk";
+	scoreBreakdown: HealthDeduction[];
 	totalDurationDays: number;
 	overdueItems: InsightTaskItem[];
 	conflictEdges: ScheduleConflictItem[];
@@ -183,6 +190,14 @@ export function computeScheduleInsights(
 	const penaltySlippage = Math.min(15, slippedItems.length * 5);
 	const penaltyUnscheduled = Math.min(10, unscheduledItems.length * 2);
 
+	const scoreBreakdown: HealthDeduction[] = [];
+	if (penaltyOverdue > 0) scoreBreakdown.push({ kind: "overdue", count: overdueItems.length, penalty: penaltyOverdue });
+	if (penaltyConflicts > 0) scoreBreakdown.push({ kind: "conflicts", count: conflictEdges.length, penalty: penaltyConflicts });
+	if (penaltyCycles > 0) scoreBreakdown.push({ kind: "cycles", count: graph.cycles.length, penalty: penaltyCycles });
+	if (penaltyOverload > 0) scoreBreakdown.push({ kind: "overload", count: workload.overloadedOwners.length, penalty: penaltyOverload });
+	if (penaltySlippage > 0) scoreBreakdown.push({ kind: "slippage", count: slippedItems.length, penalty: penaltySlippage });
+	if (penaltyUnscheduled > 0) scoreBreakdown.push({ kind: "unscheduled", count: unscheduledItems.length, penalty: penaltyUnscheduled });
+
 	const rawScore =
 		100 -
 		penaltyOverdue -
@@ -201,6 +216,7 @@ export function computeScheduleInsights(
 	return {
 		healthScore,
 		healthGrade,
+		scoreBreakdown,
 		totalDurationDays,
 		overdueItems,
 		conflictEdges,

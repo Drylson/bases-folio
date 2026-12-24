@@ -20,7 +20,9 @@ import {
 	canonicalStatusLabel,
 	clampProgress,
 	enforceDateRange,
+	formatAssigneesInput,
 	normalizeScheduleForSave,
+	parseAssigneesRaw,
 	resolveInitialPriority,
 	resolveInitialStatusAndProgress,
 	resolvePriorityForSave,
@@ -434,6 +436,7 @@ export interface EditScheduleValues {
 	progress: number | null;
 	priority?: string;
 	owner?: string;
+	assignees?: string[];
 	dependsOn?: string[];
 }
 
@@ -444,6 +447,7 @@ export interface EditScheduleUpdated {
 	progress: number;
 	priority: string;
 	owner: string;
+	assignees: string[];
 	dependsOn: string[];
 }
 
@@ -469,7 +473,10 @@ export class EditScheduleModal extends Modal {
 		super(app);
 		this.locale = locale;
 		this.itemName = itemName;
-		this.ownerValue = (initial.owner ?? "").trim();
+		const initialAssignees = parseAssigneesRaw(
+			initial.assignees && initial.assignees.length > 0 ? initial.assignees : initial.owner,
+		);
+		this.ownerValue = formatAssigneesInput(initialAssignees);
 		this.selectedDeps = new Set(initial.dependsOn ?? []);
 		this.availableTasks = availableTasks;
 
@@ -558,10 +565,12 @@ export class EditScheduleModal extends Modal {
 			new Notice(t(this.locale, msgKey));
 			return;
 		}
+		const assignees = parseAssigneesRaw(this.ownerValue);
 		await this.onSave({
 			...normalized.value,
 			priority: resolvePriorityForSave(this.state.priorityKey, this.state.customPriority, this.locale),
-			owner: this.ownerValue.trim(),
+			owner: formatAssigneesInput(assignees),
+			assignees,
 			dependsOn: Array.from(this.selectedDeps),
 		});
 		this.close();
@@ -580,6 +589,7 @@ export interface CreateTaskPayload {
 	progress: number;
 	priority: string;
 	owner: string;
+	assignees: string[];
 	dependsOn: string[];
 }
 
@@ -690,11 +700,13 @@ export class CreateTaskModal extends Modal {
 			return;
 		}
 
+		const assignees = parseAssigneesRaw(this.ownerValue);
 		await this.onCreate({
 			title: trimmedTitle,
 			...normalized.value,
 			priority: resolvePriorityForSave(this.state.priorityKey, this.state.customPriority, this.locale),
-			owner: this.ownerValue.trim(),
+			owner: formatAssigneesInput(assignees),
+			assignees,
 			dependsOn: Array.from(this.selectedDeps),
 		});
 		this.close();
@@ -1040,6 +1052,118 @@ export class ExportReportModal extends Modal {
 				};
 			this.close();
 			void this.config.onExport(finalOptions);
+		});
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+export class QuickGuideModal extends Modal {
+	private locale: ResolvedLocale;
+
+	constructor(app: App, locale: ResolvedLocale) {
+		super(app);
+		this.locale = locale;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.addClass("bf-modal");
+
+		this.setTitle(t(this.locale, "quickGuideTitle"));
+
+		contentEl.createEl("h4", {
+			cls: "bf-studio-label",
+			text: t(this.locale, "guideSectionTimeline"),
+		});
+		const tlList = contentEl.createEl("ul", { cls: "bf-pro-list" });
+		tlList.createEl("li", { text: t(this.locale, "guideItemDrag") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemDeps") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemCritical") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemCascade") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemBaseline") });
+
+		contentEl.createEl("h4", {
+			cls: "bf-studio-label",
+			text: t(this.locale, "guideSectionViews"),
+		});
+		const viewList = contentEl.createEl("ul", { cls: "bf-pro-list" });
+		viewList.createEl("li", { text: t(this.locale, "guideItemWorkload") });
+		viewList.createEl("li", { text: t(this.locale, "guideItemInsights") });
+		viewList.createEl("li", { text: t(this.locale, "guideItemStudio") });
+
+		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
+		const closeBtn = actions.createEl("button", {
+			cls: "mod-cta",
+			text: t(this.locale, "quickGuideClose"),
+			attr: { type: "button" },
+		});
+		closeBtn.addEventListener("click", () => this.close());
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+export interface QuickStartModalCallbacks {
+	onCreateStarterBase: () => Promise<void>;
+	onOpenGuide: () => void;
+	onOpenSettings: () => void;
+}
+
+export class QuickStartModal extends Modal {
+	private locale: ResolvedLocale;
+	private callbacks: QuickStartModalCallbacks;
+
+	constructor(app: App, locale: ResolvedLocale, callbacks: QuickStartModalCallbacks) {
+		super(app);
+		this.locale = locale;
+		this.callbacks = callbacks;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.addClass("bf-modal");
+
+		this.setTitle(t(this.locale, "quickStartTitle"));
+		contentEl.createEl("p", {
+			cls: "bf-modal-lead",
+			text: t(this.locale, "quickStartLead"),
+		});
+
+		const actions = contentEl.createDiv({ cls: "bf-modal-actions bf-modal-actions-split" });
+		const left = actions.createDiv({ cls: "bf-modal-actions-right" });
+		const guideBtn = left.createEl("button", {
+			text: t(this.locale, "quickStartOpenGuide"),
+			attr: { type: "button" },
+		});
+		guideBtn.addEventListener("click", () => {
+			this.close();
+			this.callbacks.onOpenGuide();
+		});
+
+		const settingsBtn = left.createEl("button", {
+			text: t(this.locale, "quickStartOpenSettings"),
+			attr: { type: "button" },
+		});
+		settingsBtn.addEventListener("click", () => {
+			this.close();
+			this.callbacks.onOpenSettings();
+		});
+
+		const createBtn = actions.createEl("button", {
+			cls: "mod-cta",
+			text: t(this.locale, "settingQuickStartBtn"),
+			attr: { type: "button" },
+		});
+		createBtn.addEventListener("click", () => {
+			this.close();
+			void this.callbacks.onCreateStarterBase();
 		});
 	}
 

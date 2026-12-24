@@ -173,6 +173,20 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 
 		return [
 			{
+				id: "createStarterBase",
+				name: t(locale, "settingQuickStartName"),
+				desc: t(locale, "settingQuickStartDesc"),
+				render: (setting) => {
+					setting.addButton((btn) => {
+						btn.setCta()
+							.setButtonText(t(locale, "settingQuickStartBtn"))
+							.onClick(async () => {
+								await this.plugin.runCreateStarterBase();
+							});
+					});
+				},
+			},
+			{
 				name: t(locale, "settingLanguageName"),
 				desc: t(locale, "settingLanguageDesc"),
 				control: {
@@ -415,6 +429,17 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 		const settings = this.plugin.settings;
 
 		containerEl.empty();
+
+		new Setting(containerEl)
+			.setName(t(locale, "settingQuickStartName"))
+			.setDesc(t(locale, "settingQuickStartDesc"))
+			.addButton((btn) => {
+				btn.setCta()
+					.setButtonText(t(locale, "settingQuickStartBtn"))
+					.onClick(async () => {
+						await this.plugin.runCreateStarterBase();
+					});
+			});
 
 		new Setting(containerEl)
 			.setName(t(locale, "settingLanguageName"))

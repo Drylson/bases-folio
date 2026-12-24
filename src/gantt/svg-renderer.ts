@@ -54,7 +54,7 @@ export function getReportSvgPalette(theme: ReportTheme, accentOverride?: string)
 			groupBg: "#f1f5f9",
 			depNormal: "#94a3b8",
 			depConflict: "#dc2626",
-			depCritical: "#b91c1c",
+			depCritical: "#0891b2",
 			baseline: "#94a3b8",
 			tone: {
 				done: { fill: "#86efac", progress: "#15803d" },
@@ -79,7 +79,7 @@ export function getReportSvgPalette(theme: ReportTheme, accentOverride?: string)
 			groupBg: "#f0e9dc",
 			depNormal: "#a8a29e",
 			depConflict: "#be123c",
-			depCritical: "#991b1b",
+			depCritical: "#0891b2",
 			baseline: "#a8a29e",
 			tone: {
 				done: { fill: "#a7d7b8", progress: "#2f6f4e" },
@@ -103,7 +103,7 @@ export function getReportSvgPalette(theme: ReportTheme, accentOverride?: string)
 		groupBg: "#eef2ff",
 		depNormal: "#94a3b8",
 		depConflict: "#dc2626",
-		depCritical: "#dc2626",
+		depCritical: "#0891b2",
 		baseline: "#94a3b8",
 		tone: {
 			done: { fill: "#6ee7b7", progress: "#059669" },
@@ -158,16 +158,31 @@ function buildBarTooltip(bar: GanttBar, locale: ResolvedLocale): string {
 	return text;
 }
 
-function getPriorityDotHex(tone: PriorityTone): string {
+function renderPrioritySvgShape(tone: PriorityTone, cx: number, cy: number): string {
 	switch (tone) {
 		case "high":
-			return "#ef4444";
+			return `<polygon points="${cx},${cy - 4} ${cx + 4.2},${cy + 3.5} ${cx - 4.2},${cy + 3.5}" fill="#be185d" />`;
 		case "medium":
-			return "#f59e0b";
+			return `<rect x="${cx - 4.5}" y="${cy - 2}" width="9" height="4" rx="1" fill="#6366f1" />`;
 		case "low":
-			return "#94a3b8";
+			return `<polygon points="${cx},${cy + 4} ${cx + 4.2},${cy - 3.5} ${cx - 4.2},${cy - 3.5}" fill="#94a3b8" />`;
 		case "custom":
-			return "#6366f1";
+			return `<polygon points="${buildDiamondPoints(cx, cy, 4)}" fill="#6366f1" />`;
+		default:
+			return "";
+	}
+}
+
+function getPriorityGlyph(tone: PriorityTone): string {
+	switch (tone) {
+		case "high":
+			return "▲";
+		case "medium":
+			return "▬";
+		case "low":
+			return "▼";
+		case "custom":
+			return "◆";
 		default:
 			return "";
 	}
@@ -308,9 +323,7 @@ export function buildGanttSvgString(
 		}
 		parts.push(`<line x1="0" y1="${rowBottom}" x2="${layout.totalWidth}" y2="${rowBottom}" stroke="${palette.gridLine}" stroke-width="1" />`);
 		if (bar.priorityTone) {
-			parts.push(
-				`<circle cx="14" cy="${bar.y + 10}" r="3.5" fill="${getPriorityDotHex(bar.priorityTone)}" />`,
-			);
+			parts.push(renderPrioritySvgShape(bar.priorityTone, 14, bar.y + 10));
 		}
 		parts.push(
 			`<text x="${labelX}" y="${bar.y + 14}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" fill="${palette.text}">${escapeXml(truncateLabel(bar.label, labelMaxChars))}</text>`,
@@ -455,7 +468,8 @@ export function renderInteractiveGantt(
 
 		if (bar.priorityTone) {
 			rowEl.createSpan({
-				cls: `bf-left-priority-dot is-${bar.priorityTone}`,
+				cls: `bf-left-priority-icon is-${bar.priorityTone}`,
+				text: getPriorityGlyph(bar.priorityTone),
 				attr: { title: bar.priority || "" },
 			});
 		}

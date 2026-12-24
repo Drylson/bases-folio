@@ -35,7 +35,12 @@ import {
 } from "../gantt/dependencies";
 import { computeScheduleInsights } from "../gantt/insights";
 import { buildGanttLayout } from "../gantt/layout";
-import { detectCanonicalPriority, sanitizeNoteFileName } from "../gantt/schedule-validation";
+import {
+	detectCanonicalPriority,
+	formatAssigneesInput,
+	parseAssigneesRaw,
+	sanitizeNoteFileName,
+} from "../gantt/schedule-validation";
 import type { NoteScheduleSnapshot } from "../gantt/frontmatter-sync";
 import {
 	renderInteractiveGantt,
@@ -45,7 +50,7 @@ import {
 	ScheduleUndoStack,
 	type FrontmatterMutationRecord,
 } from "../gantt/undo-stack";
-import { computeWorkloadSummary, type WorkloadTaskRef } from "../gantt/workload";
+import { computeWorkloadSummary } from "../gantt/workload";
 import { exportReportToVault } from "../export/vault-writer";
 import {
 	ConfirmActionModal,
@@ -53,6 +58,7 @@ import {
 	CreateTaskModal,
 	EditScheduleModal,
 	ExportReportModal,
+	QuickGuideModal,
 	type AvailableTaskOption,
 } from "./modals";
 
@@ -159,7 +165,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 	private filterPriority = "";
 	private filterOwner = "";
 
-	private selectedWorkloadCell: { owner: string; period: string; tasks: WorkloadTaskRef[] } | null = null;
+	private selectedWorkloadKey: { owner: string; bucketStartIso: string } | null = null;
 	private undoStack = new ScheduleUndoStack(20);
 	private savedScrollLeft = 0;
 	private activeGanttHandle: InteractiveGanttHandle | null = null;
@@ -295,7 +301,8 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const progressVal = entry.getValue(progressProp);
 			const progress = parseProgress(progressVal ? extractScalar(progressVal) : null);
 			const priorityStr = safeValueToString(entry.getValue(priorityProp));
-			const ownerStr = safeValueToString(entry.getValue(ownerProp));
+			const assignees = parseAssigneesRaw(entry.getValue(ownerProp));
+			const ownerStr = formatAssigneesInput(assignees);
 			const dependsOn = parseDependsOnRaw(entry.getValue(dependsOnProp));
 			const baselineStart = parseFlexibleDate(entry.getValue(baselineStartProp));
 			const baselineEnd = parseFlexibleDate(entry.getValue(baselineEndProp));
@@ -324,6 +331,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				status: statusStr,
 				priority: priorityStr,
 				owner: ownerStr,
+				assignees,
 				dependsOn,
 				baselineStart,
 				baselineEnd,
@@ -385,10 +393,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				if (detected !== this.filterPriority) return false;
 			}
 			if (this.filterOwner) {
-				const ownerTrim = (row.owner ?? "").trim();
+				const rowAssignees =
+					row.assignees && row.assignees.length > 0
+						? row.assignees
+						: parseAssigneesRaw(row.owner);
 				if (this.filterOwner === "__unassigned__") {
-					if (ownerTrim !== "") return false;
-				} else if (ownerTrim !== this.filterOwner) {
+					if (rowAssignees.length > 0) return false;
+				} else if (!rowAssignees.includes(this.filterOwner)) {
 					return false;
 				}
 			}
@@ -456,7 +467,14 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				if (payload.status) fmLines.push(`${schema.statusKey}: ${yamlQuoted(payload.status)}`);
 				fmLines.push(`${schema.progressKey}: ${payload.progress}`);
 				if (payload.priority) fmLines.push(`${priorityKey}: ${yamlQuoted(payload.priority)}`);
-				if (payload.owner) fmLines.push(`${ownerKey}: ${yamlQuoted(payload.owner)}`);
+				if (payload.assignees.length > 1) {
+					fmLines.push(`${ownerKey}:`);
+					for (const person of payload.assignees) {
+						fmLines.push(`  - ${yamlQuoted(person)}`);
+					}
+				} else if (payload.assignees.length === 1) {
+					fmLines.push(`${ownerKey}: ${yamlQuoted(payload.assignees[0] ?? "")}`);
+				}
 				if (payload.dependsOn.length > 0) {
 					fmLines.push(`${dependsOnKey}:`);
 					for (const dep of payload.dependsOn) {
@@ -565,6 +583,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				progress: row.progress,
 				priority: row.priority ?? "",
 				owner: row.owner ?? "",
+				assignees: row.assignees ?? parseAssigneesRaw(row.owner),
 				dependsOn: initialDeps,
 			},
 			async (updated) => {
@@ -583,7 +602,8 @@ export class BasesFolioView extends BasesView implements HoverParent {
 					if (updated.priority) fm[priorityKey] = updated.priority;
 					else if (Object.prototype.hasOwnProperty.call(fm, priorityKey)) delete fm[priorityKey];
 
-					if (updated.owner) fm[ownerKey] = updated.owner;
+					if (updated.assignees.length > 1) fm[ownerKey] = updated.assignees;
+					else if (updated.assignees.length === 1) fm[ownerKey] = updated.assignees[0];
 					else if (Object.prototype.hasOwnProperty.call(fm, ownerKey)) delete fm[ownerKey];
 
 					if (updated.dependsOn.length > 0) {
@@ -844,6 +864,15 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			});
 		}
 
+		const guideBtn = tabs.createEl("button", {
+			cls: "bf-tab-guide-btn",
+			text: `? ${t(locale, "quickGuideButton")}`,
+			attr: { type: "button", title: t(locale, "tipQuickGuide") },
+		});
+		guideBtn.addEventListener("click", () => {
+			new QuickGuideModal(this.app, locale).open();
+		});
+
 		// Quick filter bar (persists across body re-renders so search input keeps focus!)
 		const filterBar = this.containerEl.createDiv({ cls: "bf-filter-bar" });
 		const searchInput = filterBar.createEl("input", {
@@ -893,9 +922,17 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const ownersSet = new Set<string>();
 		let hasUnassigned = false;
 		for (const r of fullDataset.rows) {
-			const ow = (r.owner ?? "").trim();
-			if (ow) ownersSet.add(ow);
-			else hasUnassigned = true;
+			const rowAssignees =
+				r.assignees && r.assignees.length > 0
+					? r.assignees
+					: parseAssigneesRaw(r.owner);
+			if (rowAssignees.length > 0) {
+				for (const person of rowAssignees) {
+					ownersSet.add(person);
+				}
+			} else {
+				hasUnassigned = true;
+			}
 		}
 		const ownerSel = filterBar.createEl("select", { cls: "bf-filter-select" });
 		ownerSel.createEl("option", { value: "", text: t(locale, "filterAllOwners") });
@@ -1009,6 +1046,17 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			text: t(locale, "workloadCapacityHint", { limit: summary.capacityThreshold }),
 		});
 
+		const wlLegend = body.createDiv({ cls: "bf-workload-legend" });
+		for (const item of [
+			{ cls: "is-light", label: t(locale, "workloadLegendLight") },
+			{ cls: "is-full", label: t(locale, "workloadLegendAtLimit") },
+			{ cls: "is-over", label: t(locale, "workloadLegendOver") },
+		]) {
+			const span = wlLegend.createSpan({ cls: "bf-legend-item" });
+			span.createSpan({ cls: `bf-workload-swatch ${item.cls}` });
+			span.createSpan({ text: item.label });
+		}
+
 		if (summary.owners.length === 0 || summary.buckets.length === 0) {
 			body.createDiv({ cls: "bf-empty-state", text: t(locale, "workloadEmpty") });
 			return;
@@ -1019,7 +1067,9 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const thead = table.createEl("thead");
 		const hr = thead.createEl("tr");
 		hr.createEl("th", { cls: "bf-workload-owner-col", text: t(locale, "createOwnerLabel") });
+		hr.createEl("th", { text: t(locale, "workloadColActiveTotal") });
 		hr.createEl("th", { text: t(locale, "workloadPeak") });
+		hr.createEl("th", { text: t(locale, "reportColStatus") });
 		for (const bucket of summary.buckets) {
 			const th = hr.createEl("th");
 			th.createDiv({ text: bucket.label });
@@ -1031,11 +1081,19 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const tr = tbody.createEl("tr");
 			tr.createEl("td", {
 				cls: "bf-workload-owner-col",
-				text: `${owner.owner} (${owner.active}/${owner.total})`,
+				text: owner.owner,
+			});
+			tr.createEl("td", {
+				text: `${owner.active} / ${owner.total}`,
 			});
 			tr.createEl("td", {
 				text: `${owner.peakLoad}`,
-				attr: { title: owner.overloadedBuckets > 0 ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced") },
+			});
+			const statusTd = tr.createEl("td");
+			const isOver = owner.overloadedBuckets > 0;
+			statusTd.createSpan({
+				cls: `bf-status-pill ${isOver ? "is-overloaded" : "is-balanced"}`,
+				text: isOver ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"),
 			});
 			owner.cells.forEach((cell, idx) => {
 				const td = tr.createEl("td");
@@ -1053,45 +1111,67 @@ export class BasesFolioView extends BasesView implements HoverParent {
 					attr: { type: "button" },
 				});
 				if (cell.tasks.length > 0) {
-					const periodLabel = `${summary.buckets[idx]?.label ?? ""} ${summary.buckets[idx]?.subLabel ?? ""}`.trim();
-					btn.addEventListener("click", () => {
-						this.selectedWorkloadCell = {
-							owner: owner.owner,
-							period: periodLabel,
-							tasks: cell.tasks,
-						};
-						this.renderBody();
-					});
+					const bucket = summary.buckets[idx];
+					if (bucket) {
+						btn.addEventListener("click", () => {
+							this.selectedWorkloadKey = {
+								owner: owner.owner,
+								bucketStartIso: bucket.startIso,
+							};
+							this.renderBody();
+						});
+					}
 				}
 			});
 		}
 
-		if (this.selectedWorkloadCell) {
-			const drawer = body.createDiv({ cls: "bf-workload-drawer" });
-			drawer.createEl("strong", {
-				text: t(locale, "workloadCellHeading", {
-					owner: this.selectedWorkloadCell.owner,
-					period: this.selectedWorkloadCell.period,
-					count: this.selectedWorkloadCell.tasks.length,
-				}),
-			});
-			const ul = drawer.createEl("ul", { cls: "bf-insight-list" });
-			for (const task of this.selectedWorkloadCell.tasks) {
-				const li = ul.createEl("li", { cls: "bf-insight-row" });
-				const link = li.createEl("a", { text: task.fileName, href: "#" });
-				link.addEventListener("click", (evt) => {
-					evt.preventDefault();
-					void this.app.workspace.openLinkText(task.filePath, "", Keymap.isModEvent(evt));
+		if (this.selectedWorkloadKey) {
+			const liveOwner = summary.owners.find((o) => o.owner === this.selectedWorkloadKey?.owner);
+			const liveBucketIdx = summary.buckets.findIndex(
+				(b) => b.startIso === this.selectedWorkloadKey?.bucketStartIso,
+			);
+			const liveBucket = liveBucketIdx >= 0 ? summary.buckets[liveBucketIdx] : undefined;
+			const liveCell =
+				liveOwner && liveBucketIdx >= 0 ? liveOwner.cells[liveBucketIdx] : undefined;
+
+			if (!liveOwner || !liveBucket || !liveCell || liveCell.tasks.length === 0) {
+				this.selectedWorkloadKey = null;
+			} else {
+				const periodLabel = `${liveBucket.label} (${liveBucket.startIso} → ${liveBucket.endIso})`;
+				const drawer = body.createDiv({ cls: "bf-workload-drawer" });
+				drawer.createEl("strong", {
+					text: t(locale, "workloadCellHeading", {
+						owner: liveOwner.owner,
+						period: periodLabel,
+						peak: liveCell.peakConcurrent,
+						count: liveCell.tasks.length,
+					}),
 				});
-				li.createSpan({ cls: "bf-quick-meta", text: `${task.startIso} → ${task.endIso}` });
-				const rowObj = fullDataset.rows.find((r) => r.filePath === task.filePath);
-				if (rowObj) {
-					const editBtn = li.createEl("button", {
-						cls: "bf-quick-edit-btn",
-						text: t(locale, "editScheduleButton"),
-						attr: { type: "button" },
+				const ul = drawer.createEl("ul", { cls: "bf-insight-list" });
+				for (const task of liveCell.tasks) {
+					const li = ul.createEl("li", { cls: "bf-workload-drawer-row" });
+					const main = li.createDiv({ cls: "bf-insight-main" });
+					const link = main.createEl("a", {
+						cls: "bf-insight-link",
+						text: task.fileName,
+						href: "#",
+						attr: { title: task.fileName },
 					});
-					editBtn.addEventListener("click", () => this.openEditScheduleModal(rowObj, fullDataset));
+					link.addEventListener("click", (evt) => {
+						evt.preventDefault();
+						void this.app.workspace.openLinkText(task.filePath, "", Keymap.isModEvent(evt));
+					});
+					main.createSpan({ cls: "bf-quick-meta", text: `${task.startIso} → ${task.endIso}` });
+					const right = li.createDiv({ cls: "bf-insight-right" });
+					const rowObj = fullDataset.rows.find((r) => r.filePath === task.filePath);
+					if (rowObj) {
+						const editBtn = right.createEl("button", {
+							cls: "bf-quick-edit-btn",
+							text: t(locale, "editScheduleButton"),
+							attr: { type: "button" },
+						});
+						editBtn.addEventListener("click", () => this.openEditScheduleModal(rowObj, fullDataset));
+					}
 				}
 			}
 		}
@@ -1138,6 +1218,31 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			text: `${t(locale, "insightsDurationLabel")}: ${insights.totalDurationDays}${t(locale, "daysSuffix")} · ${t(locale, "insightsCriticalTitle")}: ${insights.criticalChain.length}`,
 		});
 
+		const breakdownEl = scoreText.createDiv({ cls: "bf-health-breakdown" });
+		breakdownEl.createSpan({ cls: "bf-score-chip is-base", text: t(locale, "insightsScoreBase") });
+		if (insights.scoreBreakdown.length === 0) {
+			breakdownEl.createSpan({ cls: "bf-score-chip is-perfect", text: t(locale, "insightsScorePerfect") });
+		} else {
+			for (const d of insights.scoreBreakdown) {
+				const key =
+					d.kind === "overdue"
+						? "insightsDeductOverdue"
+						: d.kind === "conflicts"
+							? "insightsDeductConflicts"
+							: d.kind === "cycles"
+								? "insightsDeductCycles"
+								: d.kind === "overload"
+									? "insightsDeductOverload"
+									: d.kind === "slippage"
+										? "insightsDeductSlippage"
+										: "insightsDeductUnscheduled";
+				breakdownEl.createSpan({
+					cls: "bf-score-chip is-deduct",
+					text: t(locale, key, { penalty: d.penalty, count: d.count }),
+				});
+			}
+		}
+
 		if (insights.cascadeCount > 0) {
 			const fixBtn = hero.createEl("button", {
 				cls: "mod-cta",
@@ -1151,6 +1256,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 
 		const makeCard = (
 			title: string,
+			desc: string,
 			count: number,
 			isAlert: boolean,
 			renderItems: (ul: HTMLUListElement) => void,
@@ -1159,6 +1265,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const head = card.createDiv({ cls: "bf-insight-head" });
 			head.createSpan({ text: title });
 			head.createSpan({ text: String(count) });
+			card.createDiv({ cls: "bf-insight-desc", text: desc });
 			if (count === 0) {
 				card.createDiv({ cls: "bf-quick-meta", text: t(locale, "insightsAllClear") });
 				return;
@@ -1168,15 +1275,24 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		};
 
 		const addTaskLink = (li: HTMLLIElement, filePath: string, fileName: string, meta: string) => {
-			const a = li.createEl("a", { text: fileName, href: "#" });
+			const main = li.createDiv({ cls: "bf-insight-main" });
+			const a = main.createEl("a", {
+				cls: "bf-insight-link",
+				text: fileName,
+				href: "#",
+				attr: { title: fileName },
+			});
 			a.addEventListener("click", (evt) => {
 				evt.preventDefault();
 				void this.app.workspace.openLinkText(filePath, "", Keymap.isModEvent(evt));
 			});
-			li.createSpan({ cls: "bf-quick-meta", text: meta });
+			if (meta) {
+				main.createSpan({ cls: "bf-quick-meta", text: meta });
+			}
+			const right = li.createDiv({ cls: "bf-insight-right" });
 			const rowObj = fullDataset.rows.find((r) => r.filePath === filePath);
 			if (rowObj) {
-				const editBtn = li.createEl("button", {
+				const editBtn = right.createEl("button", {
 					cls: "bf-quick-edit-btn",
 					text: t(locale, "editScheduleButton"),
 					attr: { type: "button" },
@@ -1185,65 +1301,121 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			}
 		};
 
-		makeCard(t(locale, "insightsOverdueTitle"), insights.overdueItems.length, true, (ul) => {
-			for (const item of insights.overdueItems) {
-				addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
-			}
-		});
+		makeCard(
+			t(locale, "insightsOverdueTitle"),
+			t(locale, "insightsOverdueDesc"),
+			insights.overdueItems.length,
+			true,
+			(ul) => {
+				for (const item of insights.overdueItems) {
+					addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
+				}
+			},
+		);
 
-		makeCard(t(locale, "insightsConflictsTitle"), insights.conflictEdges.length, true, (ul) => {
-			for (const edge of insights.conflictEdges) {
-				const li = ul.createEl("li", { cls: "bf-insight-row" });
-				li.createSpan({ text: `${edge.fromName} → ${edge.toName}` });
-				li.createSpan({ cls: "bf-mini-pill is-slip", text: `${edge.overlapDays}${t(locale, "daysSuffix")}` });
-			}
-		});
+		makeCard(
+			t(locale, "insightsConflictsTitle"),
+			t(locale, "insightsConflictsDesc"),
+			insights.conflictEdges.length,
+			true,
+			(ul) => {
+				for (const edge of insights.conflictEdges) {
+					const li = ul.createEl("li", { cls: "bf-insight-row" });
+					const main = li.createDiv({ cls: "bf-insight-main" });
+					main.createSpan({
+						cls: "bf-insight-link",
+						text: `${edge.fromName} → ${edge.toName}`,
+						attr: { title: `${edge.fromName} → ${edge.toName}` },
+					});
+					const right = li.createDiv({ cls: "bf-insight-right" });
+					right.createSpan({ cls: "bf-mini-pill is-slip", text: `${edge.overlapDays}${t(locale, "daysSuffix")}` });
+				}
+			},
+		);
 
-		makeCard(t(locale, "insightsCyclesTitle"), insights.cycles.length, true, (ul) => {
-			for (const cyc of insights.cycles) {
-				ul.createEl("li", { text: cyc.join(" → ") });
-			}
-		});
+		makeCard(
+			t(locale, "insightsCyclesTitle"),
+			t(locale, "insightsCyclesDesc"),
+			insights.cycles.length,
+			true,
+			(ul) => {
+				for (const cyc of insights.cycles) {
+					ul.createEl("li", { text: cyc.join(" → ") });
+				}
+			},
+		);
 
-		makeCard(t(locale, "insightsSlippageTitle"), insights.slippedItems.length, true, (ul) => {
-			for (const item of insights.slippedItems) {
-				addTaskLink(
-					ul.createEl("li", { cls: "bf-insight-row" }),
-					item.filePath,
-					item.fileName,
-					`+${item.varianceDays}${t(locale, "daysSuffix")}`,
-				);
-			}
-		});
+		makeCard(
+			t(locale, "insightsSlippageTitle"),
+			t(locale, "insightsSlippageDesc"),
+			insights.slippedItems.length,
+			true,
+			(ul) => {
+				for (const item of insights.slippedItems) {
+					addTaskLink(
+						ul.createEl("li", { cls: "bf-insight-row" }),
+						item.filePath,
+						item.fileName,
+						`+${item.varianceDays}${t(locale, "daysSuffix")}`,
+					);
+				}
+			},
+		);
 
-		makeCard(t(locale, "insightsCriticalTitle"), insights.criticalChain.length, false, (ul) => {
-			for (const item of insights.criticalChain) {
-				addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
-			}
-		});
+		makeCard(
+			t(locale, "insightsCriticalTitle"),
+			t(locale, "insightsCriticalDesc"),
+			insights.criticalChain.length,
+			false,
+			(ul) => {
+				for (const item of insights.criticalChain) {
+					addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail);
+				}
+			},
+		);
 
-		makeCard(t(locale, "insightsOverloadTitle"), insights.overloadedOwners.length, true, (ul) => {
-			for (const name of insights.overloadedOwners) {
-				const li = ul.createEl("li", { cls: "bf-insight-row" });
-				li.createSpan({ text: name });
-				li.createSpan({ cls: "bf-mini-pill is-slip", text: t(locale, "workloadOverloaded") });
-			}
-		});
+		makeCard(
+			t(locale, "insightsOverloadTitle"),
+			t(locale, "insightsOverloadDesc"),
+			insights.overloadedOwners.length,
+			true,
+			(ul) => {
+				for (const name of insights.overloadedOwners) {
+					const li = ul.createEl("li", { cls: "bf-insight-row" });
+					const main = li.createDiv({ cls: "bf-insight-main" });
+					main.createSpan({ cls: "bf-insight-link", text: name });
+					const right = li.createDiv({ cls: "bf-insight-right" });
+					right.createSpan({ cls: "bf-mini-pill is-slip", text: t(locale, "workloadOverloaded") });
+				}
+			},
+		);
 
 		if (insights.unresolvedDeps.length > 0) {
-			makeCard(t(locale, "insightsUnresolvedTitle"), insights.unresolvedDeps.length, false, (ul) => {
-				for (const item of insights.unresolvedDeps) {
-					ul.createEl("li", { text: `${item.fileName}: [[${item.ref}]]` });
-				}
-			});
+			makeCard(
+				t(locale, "insightsUnresolvedTitle"),
+				t(locale, "insightsUnresolvedDesc"),
+				insights.unresolvedDeps.length,
+				false,
+				(ul) => {
+					for (const item of insights.unresolvedDeps) {
+						ul.createEl("li", { text: `${item.fileName}: [[${item.ref}]]` });
+					}
+				},
+			);
 		}
 
 		if (insights.unscheduledItems.length > 0) {
-			makeCard(t(locale, "insightsUnscheduledTitle"), insights.unscheduledItems.length, false, (ul) => {
-				for (const item of insights.unscheduledItems) {
-					addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail || "—");
-				}
-			});
+			makeCard(
+				t(locale, "insightsUnscheduledTitle"),
+				t(locale, "insightsUnscheduledDesc"),
+				insights.unscheduledItems.length,
+				false,
+				(ul) => {
+					for (const item of insights.unscheduledItems) {
+						addTaskLink(ul.createEl("li", { cls: "bf-insight-row" }), item.filePath, item.fileName, item.detail || "—");
+					}
+				},
+			);
 		}
 	}
 
@@ -1301,7 +1473,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const todayBtn = planningGroup.createEl("button", {
 			cls: "bf-tool-btn",
 			text: t(locale, "toolbarToday"),
-			attr: { type: "button" },
+			attr: { type: "button", title: t(locale, "tipToday") },
 		});
 		todayBtn.addEventListener("click", () => this.activeGanttHandle?.scrollToToday());
 
@@ -1324,7 +1496,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const cpBtn = planningGroup.createEl("button", {
 			cls: `bf-tool-btn${isPro && this.showCriticalPath ? " is-active" : ""}${!isPro ? " is-locked" : ""}`,
 			text: isPro ? t(locale, "toolbarCriticalPath") : `${t(locale, "toolbarCriticalPath")} (${t(locale, "proBadge")})`,
-			attr: { type: "button" },
+			attr: { type: "button", title: t(locale, "tipCriticalPath") },
 		});
 		cpBtn.addEventListener("click", () => {
 			if (!isPro) {
@@ -1338,7 +1510,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const baseBtn = planningGroup.createEl("button", {
 			cls: `bf-tool-btn${isPro && this.showBaseline ? " is-active" : ""}${!isPro ? " is-locked" : ""}`,
 			text: isPro ? t(locale, "toolbarBaseline") : `${t(locale, "toolbarBaseline")} (${t(locale, "proBadge")})`,
-			attr: { type: "button" },
+			attr: { type: "button", title: t(locale, "tipBaseline") },
 		});
 		baseBtn.addEventListener("click", () => {
 			if (!isPro) {
@@ -1352,7 +1524,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const saveBaseBtn = planningGroup.createEl("button", {
 			cls: `bf-tool-btn${!isPro ? " is-locked" : ""}`,
 			text: isPro ? t(locale, "toolbarSaveBaseline") : `${t(locale, "toolbarSaveBaseline")} (${t(locale, "proBadge")})`,
-			attr: { type: "button" },
+			attr: { type: "button", title: t(locale, "tipSaveBaseline") },
 		});
 		saveBaseBtn.addEventListener("click", () => this.handleSaveBaseline(dataset));
 
@@ -1362,7 +1534,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				text: isPro
 					? `${t(locale, "toolbarCascade")} (${cascadePlan.length})`
 					: `${t(locale, "toolbarCascade")} (${t(locale, "proBadge")})`,
-				attr: { type: "button" },
+				attr: { type: "button", title: t(locale, "tipCascade") },
 			});
 			casBtn.addEventListener("click", () => this.handleCascade(dataset));
 		}
@@ -1406,7 +1578,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const studioBtn = exportGroup.createEl("button", {
 			cls: "bf-export-btn",
 			text: t(locale, "toolbarStudio"),
-			attr: { type: "button" },
+			attr: { type: "button", title: t(locale, "tipStudio") },
 		});
 		studioBtn.addEventListener("click", () => this.openExportModal());
 
@@ -1469,7 +1641,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				this.activeGanttHandle.scrollToLeft(this.savedScrollLeft);
 			}
 
-			// Legend
+			// Legend with distinct non-colliding shapes
 			const legend = body.createDiv({ cls: "bf-legend" });
 			const legendItems: Array<{ cls: string; label: string }> = [
 				{ cls: "done", label: t(locale, "legendDone") },
@@ -1487,28 +1659,28 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				legend.createSpan({ cls: "bf-legend-sep", text: "|", attr: { "aria-hidden": "true" } });
 				legend.createSpan({ cls: "bf-legend-group-label", text: `${t(locale, "legendPriorityLabel")}:` });
 				for (const pi of [
-					{ cls: "priority-high", label: t(locale, "priorityHigh") },
-					{ cls: "priority-medium", label: t(locale, "priorityMedium") },
-					{ cls: "priority-low", label: t(locale, "priorityLow") },
+					{ cls: "high", glyph: "▲", label: t(locale, "priorityHigh") },
+					{ cls: "medium", glyph: "▬", label: t(locale, "priorityMedium") },
+					{ cls: "low", glyph: "▼", label: t(locale, "priorityLow") },
 				]) {
 					const itemEl = legend.createSpan({ cls: "bf-legend-item" });
-					itemEl.createSpan({ cls: `bf-legend-dot is-${pi.cls}` });
+					itemEl.createSpan({ cls: `bf-legend-prio-icon is-${pi.cls}`, text: pi.glyph });
 					itemEl.createSpan({ text: pi.label });
 				}
 			}
 			if (isPro && this.showCriticalPath) {
 				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
-				itemEl.createSpan({ cls: "bf-legend-dot is-critical" });
+				itemEl.createSpan({ cls: "bf-legend-outline is-critical" });
 				itemEl.createSpan({ text: t(locale, "legendCritical") });
 			}
 			if (isPro && this.showBaseline && layout.hasAnyBaseline) {
 				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
-				itemEl.createSpan({ cls: "bf-legend-dot is-baseline" });
+				itemEl.createSpan({ cls: "bf-legend-bar is-baseline" });
 				itemEl.createSpan({ text: t(locale, "legendBaseline") });
 			}
 			if (layout.conflictCount > 0) {
 				const itemEl = legend.createSpan({ cls: "bf-legend-item" });
-				itemEl.createSpan({ cls: "bf-legend-dot is-conflict" });
+				itemEl.createSpan({ cls: "bf-legend-dash is-conflict" });
 				itemEl.createSpan({ text: `${t(locale, "legendConflict")} (${layout.conflictCount})` });
 			}
 		}
@@ -1561,20 +1733,34 @@ export class BasesFolioView extends BasesView implements HoverParent {
 
 			const barMeta = barByPath.get(row.filePath);
 			const priorityText = (row.priority ?? "").trim();
-			const ownerText = (row.owner ?? "").trim();
+			const rowAssignees =
+				row.assignees && row.assignees.length > 0
+					? row.assignees
+					: parseAssigneesRaw(row.owner);
 			const showCpPill = isPro && this.showCriticalPath && Boolean(barMeta?.isCritical);
 			const showVarPill = isPro && this.showBaseline && typeof barMeta?.varianceDays === "number" && barMeta.varianceDays !== 0;
 
-			if (priorityText || ownerText || showCpPill || showVarPill) {
+			if (priorityText || rowAssignees.length > 0 || showCpPill || showVarPill) {
 				const badgesWrap = rowEl.createDiv({ cls: "bf-quick-badges" });
 				if (priorityText) {
 					const detected = detectCanonicalPriority(priorityText);
 					const tone =
 						detected === "high" || detected === "medium" || detected === "low" ? detected : "custom";
-					badgesWrap.createSpan({ cls: `bf-priority-badge is-${tone}`, text: priorityText });
+					const glyph =
+						tone === "high"
+							? "▲"
+							: tone === "medium"
+								? "▬"
+								: tone === "low"
+									? "▼"
+									: "◆";
+					badgesWrap.createSpan({
+						cls: `bf-priority-badge is-${tone}`,
+						text: `${glyph} ${priorityText}`,
+					});
 				}
-				if (ownerText) {
-					badgesWrap.createSpan({ cls: "bf-owner-badge", text: ownerText });
+				for (const person of rowAssignees) {
+					badgesWrap.createSpan({ cls: "bf-owner-badge", text: person });
 				}
 				if (showCpPill) {
 					badgesWrap.createSpan({ cls: "bf-mini-pill is-critical", text: "CP" });

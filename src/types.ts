@@ -101,6 +101,7 @@ export interface NormalizedRow {
 	status: string;
 	priority?: string;
 	owner?: string;
+	assignees?: string[];
 	dependsOn?: string[];
 	baselineStart?: Date | null;
 	baselineEnd?: Date | null;

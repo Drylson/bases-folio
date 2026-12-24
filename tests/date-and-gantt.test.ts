@@ -333,11 +333,12 @@ describe("Gantt layout and SVG renderer", () => {
 		expect(layout.bars.map((b) => b.owner)).toEqual(["Lucía & Co <Dev>", "Alex", "", "Jordan", ""]);
 
 		const svg = buildGanttSvgString(layout, "es", "slate", "Prioridades");
-		expect(svg).toContain('<circle cx="14"');
-		expect(svg).toContain('fill="#ef4444"');
-		expect(svg).toContain('fill="#f59e0b"');
-		expect(svg).toContain('fill="#94a3b8"');
+		expect(svg).not.toContain('<circle cx="14"');
+		expect(svg).toContain('<polygon points="14,');
+		expect(svg).toContain('<rect x="9.5"');
+		expect(svg).toContain('fill="#be185d"');
 		expect(svg).toContain('fill="#6366f1"');
+		expect(svg).toContain('fill="#94a3b8"');
 		expect(svg).toContain("Alta · Lucía &amp; Co &lt;Dev&gt;");
 		expect(svg).not.toContain("<Dev>");
 	});
@@ -411,5 +412,6 @@ describe("Gantt layout and SVG renderer", () => {
 		expect(svg).toContain('marker-end="url(#bf-arrow-conflict)"');
 		expect(svg).toContain("+3d");
 		expect(svg).toContain('stroke="#dc2626"');
+		expect(svg).toContain("#0891b2");
 	});
 });

@@ -12,7 +12,7 @@ interface StarterTaskSpec {
 	baselineDueOffset: number;
 	status: string;
 	progress: number;
-	owner: string;
+	owners: string[];
 	priority: string;
 	dependsOn: string[];
 	body: string;
@@ -30,7 +30,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: -11,
 				status: "Completado",
 				progress: 100,
-				owner: "Lucía",
+				owners: ["Lucía"],
 				priority: "Alta",
 				dependsOn: [],
 				body: "Recopilar entrevistas de usuarios, definir métricas de éxito y priorizar el alcance.",
@@ -44,7 +44,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: -5,
 				status: "Completado",
 				progress: 100,
-				owner: "Mateo",
+				owners: ["Mateo"],
 				priority: "Alta",
 				dependsOn: ["01 Descubrimiento y requisitos"],
 				body: "Esquema técnico, modelo de datos en frontmatter y estrategia de exportación local.",
@@ -58,7 +58,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: 4,
 				status: "En curso",
 				progress: 65,
-				owner: "Lucía",
+				owners: ["Lucía"],
 				priority: "Alta",
 				dependsOn: ["02 Diseño de arquitectura"],
 				body: "Implementar vista de cronograma interactiva con dependencias, ruta crítica y línea base.",
@@ -72,7 +72,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: 6,
 				status: "En curso",
 				progress: 40,
-				owner: "Lucía",
+				owners: ["Lucía", "Mateo"],
 				priority: "Media",
 				dependsOn: ["02 Diseño de arquitectura"],
 				body: "Validar el diseño visual y los informes ejecutivos PDF/Excel junto con el cliente.",
@@ -86,7 +86,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: 12,
 				status: "Planificado",
 				progress: 0,
-				owner: "Lucía",
+				owners: ["Lucía"],
 				priority: "Media",
 				dependsOn: ["03 Desarrollo principal", "04 Revisión de diseño con cliente"],
 				body: "Ejecutar pruebas de regresión en escritorio y móvil antes del lanzamiento (incluye solape intencional para probar Cascada).",
@@ -100,10 +100,10 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 				baselineDueOffset: 13,
 				status: "Planificado",
 				progress: 0,
-				owner: "Equipo",
+				owners: ["Lucía", "Mateo"],
 				priority: "Alta",
 				dependsOn: ["05 Auditoría QA y rendimiento"],
-				body: "Publicar la versión 2.0 y compartir el informe ejecutivo final.",
+				body: "Publicar la versión y compartir el informe ejecutivo final.",
 			},
 		];
 	}
@@ -118,7 +118,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: -11,
 			status: "Done",
 			progress: 100,
-			owner: "Alex",
+			owners: ["Alex"],
 			priority: "High",
 			dependsOn: [],
 			body: "Collect user feedback, define success metrics, and lock the project scope.",
@@ -132,7 +132,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: -5,
 			status: "Done",
 			progress: 100,
-			owner: "Jordan",
+			owners: ["Jordan"],
 			priority: "High",
 			dependsOn: ["01 Discovery and requirements"],
 			body: "Document the frontmatter schema, CPM engine, and offline report architecture.",
@@ -146,7 +146,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: 4,
 			status: "In progress",
 			progress: 65,
-			owner: "Alex",
+			owners: ["Alex"],
 			priority: "High",
 			dependsOn: ["02 Architecture blueprint"],
 			body: "Build the interactive drag-resize timeline, critical path, and baseline tracking.",
@@ -160,7 +160,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: 6,
 			status: "In progress",
 			progress: 40,
-			owner: "Alex",
+			owners: ["Alex", "Jordan"],
 			priority: "Medium",
 			dependsOn: ["02 Architecture blueprint"],
 			body: "Review branded PDF, HTML, and Excel executive reports with stakeholders.",
@@ -174,7 +174,7 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: 12,
 			status: "Planned",
 			progress: 0,
-			owner: "Alex",
+			owners: ["Alex"],
 			priority: "Medium",
 			dependsOn: ["03 Core feature build", "04 Client design review"],
 			body: "Verify desktop and mobile polish (includes an intentional overlap so you can preview 1-click Cascade).",
@@ -188,10 +188,10 @@ function buildStarterTasks(locale: ResolvedLocale): StarterTaskSpec[] {
 			baselineDueOffset: 13,
 			status: "Planned",
 			progress: 0,
-			owner: "Team",
+			owners: ["Alex", "Jordan"],
 			priority: "High",
 			dependsOn: ["05 QA and performance audit"],
-			body: "Publish version 2.0 and share the final executive client report.",
+			body: "Publish the release and share the final executive client report.",
 		},
 	];
 }
@@ -277,6 +277,13 @@ export async function createStarterProjectBase(
 		const baseDue = formatIsoDate(addUtcDays(today, task.baselineDueOffset));
 		const notePath = normalizePath(`${folderPath}/${task.filename}`);
 
+		const ownerYaml =
+			task.owners.length > 1
+				? `owner:\n${task.owners.map((o) => `  - "${o}"`).join("\n")}\n`
+				: task.owners.length === 1
+					? `owner: "${task.owners[0]}"\n`
+					: "";
+
 		const depsYaml =
 			task.dependsOn.length > 0
 				? `depends_on:\n${task.dependsOn.map((d) => `  - "[[${d}]]"`).join("\n")}\n`
@@ -289,8 +296,7 @@ baseline_start: ${baseStart}
 baseline_due: ${baseDue}
 status: "${task.status}"
 progress: ${task.progress}
-owner: "${task.owner}"
-priority: "${task.priority}"
+${ownerYaml}priority: "${task.priority}"
 ${depsYaml}---
 
 # ${task.title}

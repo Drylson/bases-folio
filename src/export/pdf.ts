@@ -332,9 +332,9 @@ function drawGanttSection(
 		if (bar.priorityTone) {
 			const dotHex =
 				bar.priorityTone === "high"
-					? "#ef4444"
+					? "#be185d"
 					: bar.priorityTone === "medium"
-						? "#f59e0b"
+						? "#6366f1"
 						: bar.priorityTone === "low"
 							? "#94a3b8"
 							: palette.accent;
@@ -367,7 +367,7 @@ function drawGanttSection(
 			const y1 = fromC.ry + rowH / 2;
 			const x2 = toC.bx;
 			const y2 = toC.ry + rowH / 2;
-			const stroke = dep.isConflict || (flags.showCriticalPath && dep.isCritical) ? "#dc2626" : "#94a3b8";
+			const stroke = dep.isConflict ? "#dc2626" : flags.showCriticalPath && dep.isCritical ? "#0891b2" : "#94a3b8";
 			const midX = x2 >= x1 + 8 ? (x1 + x2) / 2 : x1 + 5;
 			canvas.line(x1, y1, midX, y1, stroke, 0.7, dep.isConflict);
 			canvas.line(midX, y1, midX, y2, stroke, 0.7, dep.isConflict);
@@ -391,14 +391,14 @@ function drawGanttSection(
 		}
 
 		if (coords.isMilestone) {
-			canvas.diamond(coords.bx + 4, coords.ry + rowH / 2, 4.2, colors.progress, isCrit ? "#dc2626" : undefined);
+			canvas.diamond(coords.bx + 4, coords.ry + rowH / 2, 4.2, colors.progress, isCrit ? "#0891b2" : undefined);
 		} else {
 			canvas.fillRect(coords.bx, coords.barY, coords.bw, coords.barH, colors.fill);
 			if (bar.progress > 0) {
 				canvas.fillRect(coords.bx, coords.barY, Math.max(2, (coords.bw * bar.progress) / 100), coords.barH, colors.progress);
 			}
 			if (isCrit) {
-				canvas.strokeRect(coords.bx, coords.barY, coords.bw, coords.barH, "#dc2626", 1.1);
+				canvas.strokeRect(coords.bx, coords.barY, coords.bw, coords.barH, "#0891b2", 1.1);
 			}
 		}
 	});

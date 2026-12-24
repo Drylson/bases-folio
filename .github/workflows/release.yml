@@ -1,0 +1,37 @@
+name: Release Obsidian Plugin
+
+on:
+  push:
+    tags:
+      - "*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run checks and build
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" main.js manifest.json styles.css \
+            --title "Bases Folio ${GITHUB_REF_NAME}" \
+            --notes "Initial release of Bases Folio (v${GITHUB_REF_NAME}): interactive Gantt/Timeline view for Obsidian Bases plus CSV, Markdown/Mermaid, vector PDF, 2-sheet Excel (.xlsx), standalone HTML, and vector SVG exports on desktop and mobile."

@@ -18,12 +18,13 @@ export const esMessages: MessageDictionary = {
 	// Commands
 	cmdExportActiveBase: "Exportar informe de la base activa",
 	cmdCreateStarterBase: "Crear base de proyecto de ejemplo",
+	cmdCreateNewTask: "Crear nueva tarea en la base activa",
 	cmdManageLicense: "Gestionar licencia Pro",
 
 	// Toolbar & KPIs
 	toolbarExport: "Exportar",
 	toolbarZoomLabel: "Zoom",
-	toolbarNewTask: "Nuevo elemento",
+	toolbarNewTask: "Nueva tarea",
 	toolbarNoActiveBase: "Abre una vista de cronograma de Bases Folio para exportar directamente desde la base activa.",
 	kpiTotal: "Total",
 	kpiScheduled: "Planificados",
@@ -105,6 +106,28 @@ export const esMessages: MessageDictionary = {
 	editInvalidDate: "Introduce fechas con el formato YYYY-MM-DD.",
 	editInvalidProgress: "Introduce un número entre 0 y 100.",
 	editMissingFile: "No se encontró esa nota en la bóveda.",
+	editDateAdjustedNotice: "La fecha de fin no puede ser anterior a la de inicio; se ajustó automáticamente.",
+	editPriorityLabel: "Prioridad",
+	priorityNone: "Sin prioridad",
+	priorityHigh: "Alta",
+	priorityMedium: "Media",
+	priorityLow: "Baja",
+
+	// Create & delete task modals
+	createModalTitle: "Nueva tarea",
+	createTitleLabel: "Nombre de la tarea",
+	createTitlePlaceholder: "ej. Finalizar propuesta de cliente",
+	createOwnerLabel: "Responsable",
+	createOwnerPlaceholder: "Opcional",
+	createSubmit: "Crear tarea",
+	createTitleRequired: "Escribe un nombre para la tarea.",
+	createTaskSuccess: "Tarea \"{name}\" creada.",
+	deleteButton: "Eliminar",
+	deleteItemAria: "Eliminar {name}",
+	deleteConfirmTitle: "Eliminar tarea",
+	deleteConfirmBody: "¿Mover \"{name}\" a la papelera? Podrás restaurarla después desde tu papelera.",
+	deleteConfirmAction: "Mover a la papelera",
+	deleteTaskSuccess: "Se movió \"{name}\" a la papelera.",
 
 	// Pro modal
 	proModalTitle: "Desbloquear Bases Folio Pro",
@@ -126,6 +149,8 @@ export const esMessages: MessageDictionary = {
 	settingLanguageEs: "Español",
 	settingExportFolderName: "Carpeta de exportación",
 	settingExportFolderDesc: "Carpeta de la bóveda donde se guardarán los informes exportados.",
+	settingAutoSyncName: "Sincronizar estado, progreso y fechas",
+	settingAutoSyncDesc: "Mantiene coherentes el estado, el progreso y las fechas al editar tareas desde la vista Tabla o en las propiedades de la nota.",
 	sectionLicense: "Licencia",
 	settingLicenseStatusName: "Estado",
 	settingLicenseStatusFree: "Plan gratuito activo",

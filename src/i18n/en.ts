@@ -16,12 +16,13 @@ export const enMessages = {
 	// Commands
 	cmdExportActiveBase: "Export active base report",
 	cmdCreateStarterBase: "Create starter project base",
+	cmdCreateNewTask: "Create new task in active base",
 	cmdManageLicense: "Manage Pro license",
 
 	// Toolbar & KPIs
 	toolbarExport: "Export",
 	toolbarZoomLabel: "Zoom",
-	toolbarNewTask: "New item",
+	toolbarNewTask: "New task",
 	toolbarNoActiveBase: "Open a Bases Folio timeline view to export directly from the active base.",
 	kpiTotal: "Total items",
 	kpiScheduled: "Scheduled",
@@ -103,6 +104,28 @@ export const enMessages = {
 	editInvalidDate: "Enter dates using YYYY-MM-DD format.",
 	editInvalidProgress: "Enter a number between 0 and 100.",
 	editMissingFile: "Could not locate that note in the vault.",
+	editDateAdjustedNotice: "End date cannot be earlier than start date; adjusted automatically.",
+	editPriorityLabel: "Priority",
+	priorityNone: "None",
+	priorityHigh: "High",
+	priorityMedium: "Medium",
+	priorityLow: "Low",
+
+	// Create & delete task modals
+	createModalTitle: "New task",
+	createTitleLabel: "Task name",
+	createTitlePlaceholder: "e.g. Finalize client proposal",
+	createOwnerLabel: "Owner",
+	createOwnerPlaceholder: "Optional",
+	createSubmit: "Create task",
+	createTitleRequired: "Enter a task name first.",
+	createTaskSuccess: "Created task \"{name}\".",
+	deleteButton: "Delete",
+	deleteItemAria: "Delete {name}",
+	deleteConfirmTitle: "Delete task",
+	deleteConfirmBody: "Move \"{name}\" to trash? You can restore it later from your trash folder.",
+	deleteConfirmAction: "Move to trash",
+	deleteTaskSuccess: "Moved \"{name}\" to trash.",
 
 	// Pro modal
 	proModalTitle: "Unlock Bases Folio Pro",
@@ -124,6 +147,8 @@ export const enMessages = {
 	settingLanguageEs: "Español",
 	settingExportFolderName: "Export folder",
 	settingExportFolderDesc: "Vault folder where exported reports are saved.",
+	settingAutoSyncName: "Auto-sync schedule fields",
+	settingAutoSyncDesc: "Automatically keep status, progress, and date ranges consistent when editing tasks in Table view or note properties.",
 	sectionLicense: "License",
 	settingLicenseStatusName: "Status",
 	settingLicenseStatusFree: "Free tier active",

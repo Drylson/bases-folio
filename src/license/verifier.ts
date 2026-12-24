@@ -47,34 +47,65 @@ export function normalizeLicenseInput(raw: string): string {
 	return raw.trim().replace(/\s+/g, "");
 }
 
-export function base64UrlToBytes(input: string): Uint8Array | null {
-	if (!input || !/^[A-Za-z0-9\-_]+$/.test(input)) {
-		return null;
-	}
-	const paddedLength = input.length + ((4 - (input.length % 4)) % 4);
-	const base64 = input.replace(/-/g, "+").replace(/_/g, "/").padEnd(paddedLength, "=");
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE64URL_LOOKUP = new Int16Array(128).fill(-1);
+for (let i = 0; i < BASE64URL_ALPHABET.length; i += 1) {
+	BASE64URL_LOOKUP[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+}
 
-	try {
-		if (typeof atob === "function") {
-			const binary = atob(base64);
-			const bytes = new Uint8Array(binary.length);
-			for (let i = 0; i < binary.length; i += 1) {
-				bytes[i] = binary.charCodeAt(i);
-			}
-			return bytes;
-		}
-		return null;
-	} catch {
+export function base64UrlToBytes(input: string): Uint8Array | null {
+	const cleaned = input.replace(/=+$/g, "");
+	if (!cleaned || !/^[A-Za-z0-9\-_]+$/.test(cleaned)) {
 		return null;
 	}
+	if (cleaned.length % 4 === 1) {
+		return null;
+	}
+
+	const outputLength = Math.floor((cleaned.length * 3) / 4);
+	const bytes = new Uint8Array(outputLength);
+	let buffer = 0;
+	let bits = 0;
+	let offset = 0;
+
+	for (let i = 0; i < cleaned.length; i += 1) {
+		const code = cleaned.charCodeAt(i);
+		const value = code < 128 ? BASE64URL_LOOKUP[code] ?? -1 : -1;
+		if (value < 0) {
+			return null;
+		}
+		buffer = (buffer << 6) | value;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			bytes[offset] = (buffer >> bits) & 0xff;
+			offset += 1;
+		}
+	}
+
+	return bytes;
 }
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 1) {
-		binary += String.fromCharCode(bytes[i] ?? 0);
+	let result = "";
+	for (let i = 0; i < bytes.length; i += 3) {
+		const b0 = bytes[i] ?? 0;
+		const hasB1 = i + 1 < bytes.length;
+		const hasB2 = i + 2 < bytes.length;
+		const b1 = hasB1 ? (bytes[i + 1] ?? 0) : 0;
+		const b2 = hasB2 ? (bytes[i + 2] ?? 0) : 0;
+
+		const triple = (b0 << 16) | (b1 << 8) | b2;
+		result += BASE64URL_ALPHABET.charAt((triple >> 18) & 0x3f);
+		result += BASE64URL_ALPHABET.charAt((triple >> 12) & 0x3f);
+		if (hasB1) {
+			result += BASE64URL_ALPHABET.charAt((triple >> 6) & 0x3f);
+		}
+		if (hasB2) {
+			result += BASE64URL_ALPHABET.charAt(triple & 0x3f);
+		}
 	}
-	return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+	return result;
 }
 
 function isValidPayloadObject(value: unknown): value is LicensePayload {

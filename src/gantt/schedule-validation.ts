@@ -265,3 +265,168 @@ export function normalizeScheduleForSave(input: {
 		},
 	};
 }
+
+export type CanonicalPriorityKey = "" | "high" | "medium" | "low";
+export type PrioritySelection = CanonicalPriorityKey | "custom";
+
+export function enforceDateRange(
+	startDate: string,
+	endDate: string,
+	_changedField: "start" | "end",
+): { startDate: string; endDate: string; adjusted: boolean } {
+	const s = startDate.trim();
+	const e = endDate.trim();
+	if (s && e && isIsoDateString(s) && isIsoDateString(e)) {
+		const startParsed = parseFlexibleDate(s);
+		const endParsed = parseFlexibleDate(e);
+		if (startParsed && endParsed && endParsed.getTime() < startParsed.getTime()) {
+			return { startDate: s, endDate: s, adjusted: true };
+		}
+	}
+	return { startDate: s, endDate: e, adjusted: false };
+}
+
+const PRIORITY_HIGH_SYNONYMS = ["high", "alta", "urgent", "urgente", "critical", "crítica", "critica", "p1"];
+const PRIORITY_MEDIUM_SYNONYMS = ["medium", "media", "normal", "moderate", "p2"];
+const PRIORITY_LOW_SYNONYMS = ["low", "baja", "minor", "menor", "p3"];
+
+export function detectCanonicalPriority(raw: string): CanonicalPriorityKey | null {
+	const normalized = raw.trim().toLowerCase();
+	if (!normalized) {
+		return "";
+	}
+	if (PRIORITY_HIGH_SYNONYMS.some((kw) => normalized === kw)) {
+		return "high";
+	}
+	if (PRIORITY_MEDIUM_SYNONYMS.some((kw) => normalized === kw)) {
+		return "medium";
+	}
+	if (PRIORITY_LOW_SYNONYMS.some((kw) => normalized === kw)) {
+		return "low";
+	}
+	return null;
+}
+
+export function canonicalPriorityLabel(key: CanonicalPriorityKey, locale: ResolvedLocale): string {
+	switch (key) {
+		case "high":
+			return t(locale, "priorityHigh");
+		case "medium":
+			return t(locale, "priorityMedium");
+		case "low":
+			return t(locale, "priorityLow");
+		default:
+			return "";
+	}
+}
+
+export function resolveInitialPriority(raw: string): { priorityKey: PrioritySelection; customPriority: string } {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return { priorityKey: "", customPriority: "" };
+	}
+	const detected = detectCanonicalPriority(trimmed);
+	if (detected !== null) {
+		return { priorityKey: detected, customPriority: "" };
+	}
+	return { priorityKey: "custom", customPriority: trimmed };
+}
+
+export function resolvePriorityForSave(
+	priorityKey: PrioritySelection,
+	customPriority: string,
+	locale: ResolvedLocale,
+): string {
+	if (priorityKey === "") {
+		return "";
+	}
+	if (priorityKey === "custom") {
+		return customPriority.trim();
+	}
+	return canonicalPriorityLabel(priorityKey, locale);
+}
+
+const ES_STATUS_KEYWORDS = [
+	"hecho",
+	"completado",
+	"completada",
+	"finalizado",
+	"finalizada",
+	"terminado",
+	"cerrado",
+	"listo",
+	"bloqueado",
+	"bloqueada",
+	"pausado",
+	"en pausa",
+	"detenido",
+	"cancelado",
+	"en progreso",
+	"en curso",
+	"activo",
+	"activa",
+	"revisión",
+	"revision",
+	"haciendo",
+	"desarrollo",
+	"planificado",
+	"planificada",
+	"pendiente",
+	"por hacer",
+	"sin iniciar",
+];
+
+const EN_STATUS_KEYWORDS = [
+	"done",
+	"complete",
+	"completed",
+	"finished",
+	"closed",
+	"shipped",
+	"released",
+	"blocked",
+	"block",
+	"hold",
+	"on hold",
+	"paused",
+	"cancelled",
+	"canceled",
+	"stuck",
+	"in progress",
+	"in-progress",
+	"doing",
+	"active",
+	"working",
+	"wip",
+	"review",
+	"testing",
+	"planned",
+	"todo",
+	"to do",
+	"backlog",
+	"not started",
+	"open",
+	"pending",
+];
+
+export function detectStatusLanguage(rawStatus: string, fallback: ResolvedLocale): ResolvedLocale {
+	const normalized = rawStatus.trim().toLowerCase();
+	if (!normalized) {
+		return fallback;
+	}
+	if (ES_STATUS_KEYWORDS.some((kw) => normalized === kw)) {
+		return "es";
+	}
+	if (EN_STATUS_KEYWORDS.some((kw) => normalized === kw)) {
+		return "en";
+	}
+	return fallback;
+}
+
+export function sanitizeNoteFileName(rawTitle: string): string {
+	const cleaned = rawTitle
+		.replace(/[\\/:*?"<>|#[\]^]/g, " ")
+		.replace(/\s+/g, " ")
+		.replace(/^[.\s]+|[.\s]+$/g, "");
+	return cleaned || "Untitled task";
+}

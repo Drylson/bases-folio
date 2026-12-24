@@ -1,4 +1,4 @@
-import { Notice, Plugin, type BasesAllOptions } from "obsidian";
+import { Notice, Plugin, TFile, type BasesAllOptions } from "obsidian";
 import {
 	BASES_FOLIO_VIEW_TYPE,
 	DEFAULT_SETTINGS,
@@ -14,15 +14,26 @@ import {
 	type LicensePayload,
 	type LicenseVerificationResult,
 } from "./license/verifier";
+import { formatIsoDate, parseFlexibleDate, parseProgress } from "./gantt/date-parser";
+import {
+	computeFrontmatterSyncPatch,
+	type NoteScheduleSnapshot,
+} from "./gantt/frontmatter-sync";
 import { BasesFolioSettingTab } from "./settings/settings-tab";
 import { createStarterProjectBase } from "./templates/base-templates";
-import { BasesFolioView } from "./views/folio-bases-view";
+import { BasesFolioView, type TrackedFieldSchema } from "./views/folio-bases-view";
 import { ProUpgradeModal } from "./views/modals";
 
 interface RegisteredViewController {
 	refresh: () => void;
 	openExport: () => void;
+	openCreateTask: () => void;
 	isConnected: () => boolean;
+}
+
+interface TrackedNoteEntry {
+	schema: TrackedFieldSchema;
+	snapshot: NoteScheduleSnapshot;
 }
 
 export default class BasesFolioPlugin extends Plugin {
@@ -30,6 +41,9 @@ export default class BasesFolioPlugin extends Plugin {
 	private verifiedLicense: LicensePayload | null = null;
 	private viewControllers = new Map<symbol, RegisteredViewController>();
 	private lastActiveControllerId: symbol | null = null;
+	private trackedNotes = new Map<string, TrackedNoteEntry>();
+	private trackedFolders = new Map<string, TrackedFieldSchema>();
+	private reconcilingPaths = new Set<string>();
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -52,6 +66,8 @@ export default class BasesFolioPlugin extends Plugin {
 						this.buildDefaultExportOptions(baseTitle, baseName, zoomScale, highlightOverdue),
 					openProModal: () => this.openProModal(),
 					createStarterBase: () => this.runCreateStarterBase(),
+					registerTrackedBaseNotes: (folderPaths, schema, snapshots) =>
+						this.registerTrackedBaseNotes(folderPaths, schema, snapshots),
 					onViewDatasetReady: () => {
 						this.lastActiveControllerId = token;
 					},
@@ -60,6 +76,7 @@ export default class BasesFolioPlugin extends Plugin {
 				this.viewControllers.set(token, {
 					refresh: () => view.refreshFromHost(),
 					openExport: () => view.openExportModal(),
+					openCreateTask: () => view.openCreateTaskModal(),
 					isConnected: () => containerEl.isConnected,
 				});
 				this.lastActiveControllerId = token;
@@ -131,6 +148,39 @@ export default class BasesFolioPlugin extends Plugin {
 			defaultMod: true,
 		});
 
+		// Auto-sync Table view / direct note property edits cleanly without feedback loops
+		this.registerEvent(
+			this.app.metadataCache.on("changed", (file, _data, cache) => {
+				if (!this.settings.autoSyncScheduleFields) {
+					return;
+				}
+				if (!(file instanceof TFile) || file.extension !== "md") {
+					return;
+				}
+				void this.reconcileNoteFrontmatter(file, cache?.frontmatter);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("delete", (file) => {
+				this.trackedNotes.delete(file.path);
+				this.reconcilingPaths.delete(file.path);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("rename", (file, oldPath) => {
+				const existing = this.trackedNotes.get(oldPath);
+				if (existing) {
+					this.trackedNotes.delete(oldPath);
+					this.trackedNotes.set(file.path, existing);
+				}
+				if (this.reconcilingPaths.has(oldPath)) {
+					this.reconcilingPaths.delete(oldPath);
+				}
+			}),
+		);
+
 		this.addCommand({
 			id: "export-active-base",
 			name: t(this.getLocale(), "cmdExportActiveBase"),
@@ -141,6 +191,19 @@ export default class BasesFolioPlugin extends Plugin {
 					return;
 				}
 				ctrl.openExport();
+			},
+		});
+
+		this.addCommand({
+			id: "create-new-task",
+			name: t(this.getLocale(), "cmdCreateNewTask"),
+			callback: () => {
+				const ctrl = this.findActiveViewController();
+				if (!ctrl) {
+					new Notice(t(this.getLocale(), "toolbarNoActiveBase"));
+					return;
+				}
+				ctrl.openCreateTask();
 			},
 		});
 
@@ -165,7 +228,115 @@ export default class BasesFolioPlugin extends Plugin {
 
 	onunload(): void {
 		this.viewControllers.clear();
+		this.trackedNotes.clear();
+		this.trackedFolders.clear();
+		this.reconcilingPaths.clear();
 		this.lastActiveControllerId = null;
+	}
+
+	private registerTrackedBaseNotes(
+		folderPaths: string[],
+		schema: TrackedFieldSchema,
+		snapshots: Array<{ filePath: string; snapshot: NoteScheduleSnapshot }>,
+	): void {
+		for (const folder of folderPaths) {
+			if (folder) {
+				this.trackedFolders.set(folder, schema);
+			}
+		}
+		for (const item of snapshots) {
+			if (this.reconcilingPaths.has(item.filePath)) {
+				continue;
+			}
+			this.trackedNotes.set(item.filePath, {
+				schema,
+				snapshot: item.snapshot,
+			});
+		}
+	}
+
+	private findTrackedSchemaForFile(file: TFile): TrackedFieldSchema | null {
+		const exact = this.trackedNotes.get(file.path);
+		if (exact) {
+			return exact.schema;
+		}
+		const slashIdx = file.path.lastIndexOf("/");
+		const folder = slashIdx >= 0 ? file.path.slice(0, slashIdx) : "";
+		if (!folder) {
+			return null;
+		}
+		return this.trackedFolders.get(folder) ?? null;
+	}
+
+	private async reconcileNoteFrontmatter(
+		file: TFile,
+		frontmatter: Record<string, unknown> | undefined,
+	): Promise<void> {
+		if (!frontmatter || this.reconcilingPaths.has(file.path)) {
+			return;
+		}
+		const schema = this.findTrackedSchemaForFile(file);
+		if (!schema) {
+			return;
+		}
+
+		// For newly created notes inside a tracked folder, require at least one schedule property
+		const hasAnyField =
+			Object.prototype.hasOwnProperty.call(frontmatter, schema.startKey) ||
+			Object.prototype.hasOwnProperty.call(frontmatter, schema.endKey) ||
+			Object.prototype.hasOwnProperty.call(frontmatter, schema.statusKey) ||
+			Object.prototype.hasOwnProperty.call(frontmatter, schema.progressKey);
+		if (!hasAnyField) {
+			return;
+		}
+
+		const current: NoteScheduleSnapshot = {
+			startDate: formatIsoDate(parseFlexibleDate(frontmatter[schema.startKey])),
+			endDate: formatIsoDate(parseFlexibleDate(frontmatter[schema.endKey])),
+			status: typeof frontmatter[schema.statusKey] === "string"
+				? (frontmatter[schema.statusKey] as string).trim()
+				: "",
+			progress: parseProgress(frontmatter[schema.progressKey]),
+		};
+
+		const prevEntry = this.trackedNotes.get(file.path) ?? null;
+		const result = computeFrontmatterSyncPatch(
+			prevEntry ? prevEntry.snapshot : null,
+			current,
+			this.getLocale(),
+		);
+
+		this.trackedNotes.set(file.path, {
+			schema,
+			snapshot: result.nextSnapshot,
+		});
+
+		if (!result.hasChanges) {
+			return;
+		}
+
+		this.reconcilingPaths.add(file.path);
+		try {
+			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+				if (result.patch.startDate !== undefined) {
+					fm[schema.startKey] = result.patch.startDate;
+				}
+				if (result.patch.endDate !== undefined) {
+					fm[schema.endKey] = result.patch.endDate;
+				}
+				if (result.patch.status !== undefined) {
+					fm[schema.statusKey] = result.patch.status;
+				}
+				if (result.patch.progress !== undefined) {
+					fm[schema.progressKey] = result.patch.progress;
+				}
+			});
+			if (result.dateAdjusted) {
+				new Notice(t(this.getLocale(), "editDateAdjustedNotice"));
+			}
+		} finally {
+			this.reconcilingPaths.delete(file.path);
+		}
 	}
 
 	public getLocale(): ResolvedLocale {

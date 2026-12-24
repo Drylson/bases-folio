@@ -1,6 +1,7 @@
 import {
 	BasesView,
 	Keymap,
+	normalizePath,
 	Notice,
 	parsePropertyId,
 	TFile,
@@ -25,10 +26,24 @@ import {
 } from "../types";
 import { t } from "../i18n";
 import { formatIsoDate, parseFlexibleDate, parseProgress } from "../gantt/date-parser";
+import { sanitizeNoteFileName } from "../gantt/schedule-validation";
+import type { NoteScheduleSnapshot } from "../gantt/frontmatter-sync";
 import { buildGanttLayout } from "../gantt/layout";
 import { renderGanttSvgToElement } from "../gantt/svg-renderer";
 import { exportReportToVault } from "../export/vault-writer";
-import { EditScheduleModal, ExportReportModal } from "./modals";
+import {
+	ConfirmDeleteModal,
+	CreateTaskModal,
+	EditScheduleModal,
+	ExportReportModal,
+} from "./modals";
+
+export interface TrackedFieldSchema {
+	startKey: string;
+	endKey: string;
+	statusKey: string;
+	progressKey: string;
+}
 
 export interface BasesFolioHost {
 	getLocale: () => ResolvedLocale;
@@ -37,6 +52,11 @@ export interface BasesFolioHost {
 	getDefaultExportOptions: (baseTitle: string, baseName: string, zoomScale: ZoomScale, highlightOverdue: boolean) => ReportExportOptions;
 	openProModal: () => void;
 	createStarterBase: () => Promise<void>;
+	registerTrackedBaseNotes: (
+		folderPaths: string[],
+		schema: TrackedFieldSchema,
+		snapshots: Array<{ filePath: string; snapshot: NoteScheduleSnapshot }>,
+	) => void;
 	onViewDatasetReady?: (view: BasesFolioView) => void;
 }
 
@@ -44,6 +64,7 @@ const DEFAULT_PROP_START = "note.start";
 const DEFAULT_PROP_END = "note.due";
 const DEFAULT_PROP_STATUS = "note.status";
 const DEFAULT_PROP_PROGRESS = "note.progress";
+const DEFAULT_PROP_PRIORITY = "note.priority";
 
 function extractScalar(raw: unknown): CellScalar {
 	if (raw === null || raw === undefined) {
@@ -93,6 +114,15 @@ function stripPropertyPrefix(propId: string): string {
 	}
 }
 
+function parentFolderPath(filePath: string): string {
+	const slashIdx = filePath.lastIndexOf("/");
+	return slashIdx >= 0 ? filePath.slice(0, slashIdx) : "";
+}
+
+function yamlQuoted(value: string): string {
+	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 export class BasesFolioView extends BasesView implements HoverParent {
 	public readonly type = BASES_FOLIO_VIEW_TYPE;
 	public hoverPopover: HoverPopover | null = null;
@@ -117,6 +147,15 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			return matched;
 		}
 		return fallback as BasesPropertyId;
+	}
+
+	private getTrackedSchema(): TrackedFieldSchema {
+		return {
+			startKey: stripPropertyPrefix(this.getConfiguredPropId("startDateProp", DEFAULT_PROP_START)),
+			endKey: stripPropertyPrefix(this.getConfiguredPropId("endDateProp", DEFAULT_PROP_END)),
+			statusKey: stripPropertyPrefix(this.getConfiguredPropId("statusProp", DEFAULT_PROP_STATUS)),
+			progressKey: stripPropertyPrefix(this.getConfiguredPropId("progressProp", DEFAULT_PROP_PROGRESS)),
+		};
 	}
 
 	private resolveZoomScale(): ZoomScale {
@@ -163,10 +202,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const endProp = this.getConfiguredPropId("endDateProp", DEFAULT_PROP_END);
 		const statusProp = this.getConfiguredPropId("statusProp", DEFAULT_PROP_STATUS);
 		const progressProp = this.getConfiguredPropId("progressProp", DEFAULT_PROP_PROGRESS);
+		const priorityProp = DEFAULT_PROP_PRIORITY as BasesPropertyId;
 
 		const rows: NormalizedRow[] = [];
 		const groupNames: string[] = [];
 		const seenGroups = new Set<string>();
+		const folderSet = new Set<string>();
+		const trackedSnapshots: Array<{ filePath: string; snapshot: NoteScheduleSnapshot }> = [];
 
 		const appendEntry = (entry: BasesEntry, groupKey: string) => {
 			if (!seenGroups.has(groupKey)) {
@@ -190,11 +232,27 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const endVal = entry.getValue(endProp);
 			const statusVal = entry.getValue(statusProp);
 			const progressVal = entry.getValue(progressProp);
+			const priorityVal = entry.getValue(priorityProp);
 
 			const startDate = parseFlexibleDate(startVal);
 			const endDate = parseFlexibleDate(endVal);
 			const statusStr = safeValueToString(statusVal);
 			const progress = parseProgress(progressVal ? extractScalar(progressVal) : null);
+			const priorityStr = safeValueToString(priorityVal);
+
+			const folder = parentFolderPath(entry.file.path);
+			if (folder) {
+				folderSet.add(folder);
+			}
+			trackedSnapshots.push({
+				filePath: entry.file.path,
+				snapshot: {
+					startDate: formatIsoDate(startDate),
+					endDate: formatIsoDate(endDate),
+					status: statusStr,
+					progress,
+				},
+			});
 
 			rows.push({
 				filePath: entry.file.path,
@@ -206,6 +264,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				endDate,
 				progress,
 				status: statusStr,
+				priority: priorityStr,
 				isMilestone: (startDate !== null && endDate === null) || (startDate === null && endDate !== null),
 			});
 		};
@@ -216,6 +275,12 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				appendEntry(entry, groupKey);
 			}
 		}
+
+		this.host.registerTrackedBaseNotes(
+			Array.from(folderSet),
+			this.getTrackedSchema(),
+			trackedSnapshots,
+		);
 
 		const baseName = this.config.name || "Base";
 		return {
@@ -230,6 +295,85 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			statusProp,
 			progressProp,
 		};
+	}
+
+	private resolveTargetFolder(dataset: NormalizedDataset): string {
+		const counts = new Map<string, number>();
+		for (const row of dataset.rows) {
+			const folder = parentFolderPath(row.filePath);
+			counts.set(folder, (counts.get(folder) ?? 0) + 1);
+		}
+		if (counts.size > 0) {
+			let bestFolder = "";
+			let bestCount = -1;
+			for (const [folder, count] of counts.entries()) {
+				if (count > bestCount) {
+					bestFolder = folder;
+					bestCount = count;
+				}
+			}
+			return bestFolder;
+		}
+		const activeFile = this.app.workspace.getActiveFile();
+		if (activeFile && activeFile.parent) {
+			return activeFile.parent.path === "/" ? "" : activeFile.parent.path;
+		}
+		return "";
+	}
+
+	public openCreateTaskModal(): void {
+		const locale = this.host.getLocale();
+		const dataset = this.buildDatasetSnapshot();
+		const targetFolder = this.resolveTargetFolder(dataset);
+		const schema = this.getTrackedSchema();
+
+		new CreateTaskModal(this.app, locale, async (payload) => {
+			const safeBase = sanitizeNoteFileName(payload.title);
+			let candidatePath = normalizePath(targetFolder ? `${targetFolder}/${safeBase}.md` : `${safeBase}.md`);
+			let suffix = 2;
+			while (this.app.vault.getAbstractFileByPath(candidatePath)) {
+				candidatePath = normalizePath(
+					targetFolder ? `${targetFolder}/${safeBase} ${suffix}.md` : `${safeBase} ${suffix}.md`,
+				);
+				suffix += 1;
+			}
+
+			const fmLines: string[] = [];
+			if (payload.startDate) {
+				fmLines.push(`${schema.startKey}: ${payload.startDate}`);
+			}
+			if (payload.endDate) {
+				fmLines.push(`${schema.endKey}: ${payload.endDate}`);
+			}
+			if (payload.status) {
+				fmLines.push(`${schema.statusKey}: ${yamlQuoted(payload.status)}`);
+			}
+			fmLines.push(`${schema.progressKey}: ${payload.progress}`);
+			if (payload.priority) {
+				fmLines.push(`priority: ${yamlQuoted(payload.priority)}`);
+			}
+			if (payload.owner) {
+				fmLines.push(`owner: ${yamlQuoted(payload.owner)}`);
+			}
+
+			const content = `---\n${fmLines.join("\n")}\n---\n\n# ${payload.title}\n`;
+			await this.app.vault.create(candidatePath, content);
+			new Notice(t(locale, "createTaskSuccess", { name: payload.title }));
+		}).open();
+	}
+
+	private openDeleteTaskModal(row: NormalizedRow): void {
+		const locale = this.host.getLocale();
+		const file = this.app.vault.getFileByPath(row.filePath);
+		if (!(file instanceof TFile)) {
+			new Notice(t(locale, "editMissingFile"));
+			return;
+		}
+
+		new ConfirmDeleteModal(this.app, locale, row.fileName, async () => {
+			await this.app.fileManager.trashFile(file);
+			new Notice(t(locale, "deleteTaskSuccess", { name: row.fileName }));
+		}).open();
 	}
 
 	public openExportModal(presetFormat?: ExportFormat): void {
@@ -286,10 +430,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			new Notice(t(locale, "editMissingFile"));
 			return;
 		}
-		const startKey = stripPropertyPrefix(this.getConfiguredPropId("startDateProp", DEFAULT_PROP_START));
-		const endKey = stripPropertyPrefix(this.getConfiguredPropId("endDateProp", DEFAULT_PROP_END));
-		const statusKey = stripPropertyPrefix(this.getConfiguredPropId("statusProp", DEFAULT_PROP_STATUS));
-		const progressKey = stripPropertyPrefix(this.getConfiguredPropId("progressProp", DEFAULT_PROP_PROGRESS));
+		const schema = this.getTrackedSchema();
 
 		new EditScheduleModal(
 			this.app,
@@ -300,28 +441,35 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				endDate: formatIsoDate(row.endDate),
 				status: row.status,
 				progress: row.progress,
+				priority: row.priority ?? "",
 			},
 			async (updated) => {
 				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 					if (updated.startDate) {
-						fm[startKey] = updated.startDate;
+						fm[schema.startKey] = updated.startDate;
 					} else {
-						delete fm[startKey];
+						delete fm[schema.startKey];
 					}
 					if (updated.endDate) {
-						fm[endKey] = updated.endDate;
+						fm[schema.endKey] = updated.endDate;
 					} else {
-						delete fm[endKey];
+						delete fm[schema.endKey];
 					}
 					if (updated.status) {
-						fm[statusKey] = updated.status;
+						fm[schema.statusKey] = updated.status;
 					} else {
-						delete fm[statusKey];
+						delete fm[schema.statusKey];
 					}
-					fm[progressKey] = updated.progress;
+					fm[schema.progressKey] = updated.progress;
+					if (updated.priority) {
+						fm["priority"] = updated.priority;
+					} else if (Object.prototype.hasOwnProperty.call(fm, "priority")) {
+						delete fm["priority"];
+					}
 				});
 				new Notice(t(locale, "editSaved", { name: row.fileName }));
 			},
+			() => this.openDeleteTaskModal(row),
 		).open();
 	}
 
@@ -348,9 +496,16 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const emptyEl = this.containerEl.createDiv({ cls: "bf-empty-state" });
 			emptyEl.createEl("h3", { text: t(locale, "emptyTitle") });
 			emptyEl.createEl("p", { text: t(locale, "emptyBody") });
-			const starterBtn = emptyEl.createEl("button", {
+			const btnRow = emptyEl.createDiv({ cls: "bf-quick-actions" });
+			const newTaskBtn = btnRow.createEl("button", {
 				cls: "mod-cta",
+				text: `+ ${t(locale, "toolbarNewTask")}`,
+				attr: { type: "button" },
+			});
+			newTaskBtn.addEventListener("click", () => this.openCreateTaskModal());
+			const starterBtn = btnRow.createEl("button", {
 				text: t(locale, "cmdCreateStarterBase"),
+				attr: { type: "button" },
 			});
 			starterBtn.addEventListener("click", () => {
 				void this.host.createStarterBase();
@@ -380,6 +535,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const btn = zoomGroup.createEl("button", {
 				cls: `bf-zoom-btn${zoomScale === s.id ? " is-active" : ""}${locked ? " is-locked" : ""}`,
 				text: locked ? `${s.label} (${t(locale, "proBadge")})` : s.label,
+				attr: { type: "button" },
 			});
 			btn.addEventListener("click", () => {
 				if (locked) {
@@ -393,6 +549,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		}
 
 		const exportGroup = toolbar.createDiv({ cls: "bf-export-group" });
+		const newTaskBtn = exportGroup.createEl("button", {
+			cls: "bf-new-task-btn mod-cta",
+			text: `+ ${t(locale, "toolbarNewTask")}`,
+			attr: { type: "button" },
+		});
+		newTaskBtn.addEventListener("click", () => this.openCreateTaskModal());
+
 		const quickFormats: Array<{ fmt: ExportFormat; label: string }> = [
 			{ fmt: "csv", label: "CSV" },
 			{ fmt: "markdown", label: "MD" },
@@ -406,6 +569,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			const btn = exportGroup.createEl("button", {
 				cls: `bf-export-btn${locked ? " is-locked" : ""}`,
 				text: locked ? `${item.label} · ${t(locale, "proBadge")}` : item.label,
+				attr: { type: "button" },
 			});
 			btn.addEventListener("click", () => {
 				if (locked) {
@@ -488,7 +652,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			});
 		}
 
-		// Quick-edit item strip (makes editing dates/progress painless on desktop & mobile)
+		// Quick-edit item strip (makes editing/deleting tasks painless on desktop & mobile)
 		const listWrap = this.containerEl.createDiv({ cls: "bf-quick-list" });
 		const visibleRows = dataset.rows.slice(0, 80);
 		for (const row of visibleRows) {
@@ -520,12 +684,26 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				text: datesText || "—",
 			});
 
-			const editBtn = rowEl.createEl("button", {
+			const actionsWrap = rowEl.createDiv({ cls: "bf-quick-actions" });
+			const editBtn = actionsWrap.createEl("button", {
 				cls: "bf-quick-edit-btn",
 				text: t(locale, "editScheduleButton"),
-				attr: { "aria-label": t(locale, "editItemAria", { name: row.fileName }) },
+				attr: {
+					type: "button",
+					"aria-label": t(locale, "editItemAria", { name: row.fileName }),
+				},
 			});
 			editBtn.addEventListener("click", () => this.openEditScheduleModal(row));
+
+			const deleteBtn = actionsWrap.createEl("button", {
+				cls: "bf-quick-delete-btn",
+				text: t(locale, "deleteButton"),
+				attr: {
+					type: "button",
+					"aria-label": t(locale, "deleteItemAria", { name: row.fileName }),
+				},
+			});
+			deleteBtn.addEventListener("click", () => this.openDeleteTaskModal(row));
 		}
 	}
 }

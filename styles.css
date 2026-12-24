@@ -411,6 +411,52 @@
 	cursor: pointer;
 }
 
+.bf-modal-actions-split {
+	justify-content: space-between;
+}
+
+.bf-modal-actions-right {
+	display: flex;
+	gap: 8px;
+}
+
+.bf-new-task-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 4px 10px;
+	height: auto;
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.bf-quick-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.bf-quick-delete-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 3px 9px;
+	height: auto;
+	cursor: pointer;
+	color: var(--text-muted);
+}
+
+.bf-quick-delete-btn:hover {
+	color: var(--color-red);
+	border-color: var(--color-red);
+}
+
+.bf-inline-info {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+	border-left: 3px solid var(--interactive-accent);
+	border-radius: var(--radius-s);
+	padding: 6px 10px;
+	margin: 4px 0 8px;
+}
+
 .bf-inline-error {
 	font-size: var(--font-ui-smaller);
 	color: var(--color-red);

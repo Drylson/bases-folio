@@ -1,6 +1,6 @@
 {
   "name": "bases-folio",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Interactive Gantt timelines and executive PDF, Excel (.xlsx), HTML, SVG, and CSV reports for Obsidian Bases.",
   "main": "main.js",
   "type": "module",

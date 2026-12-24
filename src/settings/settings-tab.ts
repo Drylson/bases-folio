@@ -1,4 +1,10 @@
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import {
+	App,
+	Notice,
+	PluginSettingTab,
+	Setting,
+	type SettingDefinitionItem,
+} from "obsidian";
 import type BasesFolioPlugin from "../main";
 import { t, type MessageKey } from "../i18n";
 import type { PdfOrientation, PdfPageSize, PluginLanguage, ReportTheme } from "../types";
@@ -29,14 +35,298 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 		this.plugin = plugin;
 	}
 
+	override getControlValue(key: string): unknown {
+		const settings = this.plugin.settings;
+		switch (key) {
+			case "language":
+				return settings.language;
+			case "exportFolder":
+				return settings.exportFolder;
+			case "autoSyncScheduleFields":
+				return settings.autoSyncScheduleFields;
+			case "defaultReportTheme":
+				return settings.defaultReportTheme;
+			case "defaultPdfPageSize":
+				return settings.defaultPdfPageSize;
+			case "defaultPdfOrientation":
+				return settings.defaultPdfOrientation;
+			case "brandTitle":
+				return settings.brandTitle;
+			case "brandSubtitle":
+				return settings.brandSubtitle;
+			case "brandFooter":
+				return settings.brandFooter;
+			case "csvIncludeBom":
+				return settings.csvIncludeBom;
+			case "csvSanitizeFormulas":
+				return settings.csvSanitizeFormulas;
+			default:
+				return undefined;
+		}
+	}
+
+	override async setControlValue(key: string, value: unknown): Promise<void> {
+		const settings = this.plugin.settings;
+		switch (key) {
+			case "language":
+				settings.language = (typeof value === "string" ? value : "auto") as PluginLanguage;
+				await this.plugin.saveSettings();
+				this.plugin.refreshActiveViews();
+				this.update();
+				return;
+			case "exportFolder":
+				settings.exportFolder = (typeof value === "string" ? value.trim() : "") || "Exports/Bases Folio";
+				await this.plugin.saveSettings();
+				return;
+			case "autoSyncScheduleFields":
+				settings.autoSyncScheduleFields = Boolean(value);
+				await this.plugin.saveSettings();
+				return;
+			case "defaultReportTheme":
+				settings.defaultReportTheme = (typeof value === "string" ? value : "slate") as ReportTheme;
+				await this.plugin.saveSettings();
+				return;
+			case "defaultPdfPageSize":
+				settings.defaultPdfPageSize = (typeof value === "string" ? value : "a4") as PdfPageSize;
+				await this.plugin.saveSettings();
+				return;
+			case "defaultPdfOrientation":
+				settings.defaultPdfOrientation = (typeof value === "string" ? value : "landscape") as PdfOrientation;
+				await this.plugin.saveSettings();
+				return;
+			case "brandTitle":
+				settings.brandTitle = typeof value === "string" ? value : "";
+				await this.plugin.saveSettings();
+				return;
+			case "brandSubtitle":
+				settings.brandSubtitle = typeof value === "string" ? value : "";
+				await this.plugin.saveSettings();
+				return;
+			case "brandFooter":
+				settings.brandFooter = typeof value === "string" ? value : "";
+				await this.plugin.saveSettings();
+				return;
+			case "csvIncludeBom":
+				settings.csvIncludeBom = Boolean(value);
+				await this.plugin.saveSettings();
+				return;
+			case "csvSanitizeFormulas":
+				settings.csvSanitizeFormulas = Boolean(value);
+				await this.plugin.saveSettings();
+				return;
+			default:
+				return;
+		}
+	}
+
+	override getSettingDefinitions(): SettingDefinitionItem[] {
+		const locale = this.plugin.getLocale();
+		const licenseStatus = this.plugin.getLicensePayload();
+
+		return [
+			{
+				name: t(locale, "settingLanguageName"),
+				desc: t(locale, "settingLanguageDesc"),
+				control: {
+					type: "dropdown",
+					key: "language",
+					options: {
+						auto: t(locale, "settingLanguageAuto"),
+						en: t(locale, "settingLanguageEn"),
+						es: t(locale, "settingLanguageEs"),
+					},
+				},
+			},
+			{
+				name: t(locale, "settingExportFolderName"),
+				desc: t(locale, "settingExportFolderDesc"),
+				control: {
+					type: "text",
+					key: "exportFolder",
+					placeholder: "Exports/Bases Folio",
+				},
+			},
+			{
+				name: t(locale, "settingAutoSyncName"),
+				desc: t(locale, "settingAutoSyncDesc"),
+				control: {
+					type: "toggle",
+					key: "autoSyncScheduleFields",
+				},
+			},
+			{
+				type: "group",
+				id: "license",
+				heading: t(locale, "sectionLicense"),
+				items: [
+					{
+						id: "licenseStatus",
+						name: t(locale, "settingLicenseStatusName"),
+						desc: licenseStatus
+							? t(locale, "settingLicenseStatusPro", { id: licenseStatus.i })
+							: t(locale, "settingLicenseStatusFree"),
+						render: (setting) => {
+							if (this.plugin.getLicensePayload()) {
+								setting.addButton((btn) => {
+									btn.setButtonText(t(locale, "settingLicenseRemove")).onClick(async () => {
+										await this.plugin.clearLicenseKey();
+										new Notice(t(locale, "licenseNoticeRemoved"));
+										this.update();
+									});
+								});
+							} else {
+								setting.addButton((btn) => {
+									btn.setCta()
+										.setButtonText(t(locale, "settingLicenseGetButton"))
+										.onClick(() => {
+											this.plugin.openCheckoutPage();
+										});
+								});
+							}
+						},
+					},
+					{
+						id: "licenseKey",
+						name: t(locale, "settingLicenseKeyName"),
+						desc: t(locale, "settingLicenseKeyDesc"),
+						render: (setting) => {
+							let keyInputValue = this.plugin.settings.licenseKey;
+							setting
+								.addText((text) => {
+									text.setPlaceholder(t(locale, "settingLicenseKeyPlaceholder"))
+										.setValue(this.plugin.settings.licenseKey)
+										.onChange((val) => {
+											keyInputValue = val;
+										});
+								})
+								.addButton((btn) => {
+									btn.setCta()
+										.setButtonText(t(locale, "settingLicenseActivate"))
+										.onClick(async () => {
+											const result = await this.plugin.activateLicenseKey(keyInputValue);
+											if (result.valid && result.payload) {
+												new Notice(
+													t(locale, "licenseNoticeActivated", { id: result.payload.i }),
+												);
+												this.update();
+											} else {
+												new Notice(t(locale, mapLicenseErrorKey(result.errorCode)));
+											}
+										});
+								});
+						},
+					},
+				],
+			},
+			{
+				type: "group",
+				id: "appearance",
+				heading: t(locale, "sectionAppearance"),
+				items: [
+					{
+						name: t(locale, "settingThemeName"),
+						desc: t(locale, "settingThemeDesc"),
+						control: {
+							type: "dropdown",
+							key: "defaultReportTheme",
+							options: {
+								slate: t(locale, "themeSlate"),
+								minimal: t(locale, "themeMinimal"),
+								editorial: t(locale, "themeEditorial"),
+							},
+						},
+					},
+					{
+						name: t(locale, "settingPdfSizeName"),
+						desc: t(locale, "settingPdfSizeDesc"),
+						control: {
+							type: "dropdown",
+							key: "defaultPdfPageSize",
+							options: {
+								a4: t(locale, "pageA4"),
+								letter: t(locale, "pageLetter"),
+							},
+						},
+					},
+					{
+						name: t(locale, "settingPdfOrientName"),
+						desc: t(locale, "settingPdfOrientDesc"),
+						control: {
+							type: "dropdown",
+							key: "defaultPdfOrientation",
+							options: {
+								landscape: t(locale, "orientLandscape"),
+								portrait: t(locale, "orientPortrait"),
+							},
+						},
+					},
+					{
+						name: t(locale, "settingBrandTitleName"),
+						desc: t(locale, "settingBrandTitleDesc"),
+						control: {
+							type: "text",
+							key: "brandTitle",
+						},
+					},
+					{
+						name: t(locale, "settingBrandSubtitleName"),
+						desc: t(locale, "settingBrandSubtitleDesc"),
+						control: {
+							type: "text",
+							key: "brandSubtitle",
+						},
+					},
+					{
+						name: t(locale, "settingBrandFooterName"),
+						desc: t(locale, "settingBrandFooterDesc"),
+						control: {
+							type: "text",
+							key: "brandFooter",
+						},
+					},
+				],
+			},
+			{
+				type: "group",
+				id: "csv",
+				heading: t(locale, "sectionCsv"),
+				items: [
+					{
+						name: t(locale, "settingCsvBomName"),
+						desc: t(locale, "settingCsvBomDesc"),
+						control: {
+							type: "toggle",
+							key: "csvIncludeBom",
+						},
+					},
+					{
+						name: t(locale, "settingCsvSanitizeName"),
+						desc: t(locale, "settingCsvSanitizeDesc"),
+						control: {
+							type: "toggle",
+							key: "csvSanitizeFormulas",
+						},
+					},
+				],
+			},
+		];
+	}
+
+	/**
+	 * Legacy fallback retained strictly for Obsidian 1.10–1.12 (before getSettingDefinitions).
+	 * On Obsidian 1.13+, getSettingDefinitions() takes precedence automatically.
+	 */
 	display(): void {
+		this.renderLegacySettings();
+	}
+
+	private renderLegacySettings(): void {
 		const { containerEl } = this;
 		const locale = this.plugin.getLocale();
 		const settings = this.plugin.settings;
 
 		containerEl.empty();
 
-		// General settings sit at top with NO top-level heading per Obsidian guidelines.
 		new Setting(containerEl)
 			.setName(t(locale, "settingLanguageName"))
 			.setDesc(t(locale, "settingLanguageDesc"))
@@ -50,7 +340,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 						settings.language = val as PluginLanguage;
 						await this.plugin.saveSettings();
 						this.plugin.refreshActiveViews();
-						this.display();
+						this.renderLegacySettings();
 					});
 			});
 
@@ -66,7 +356,16 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 					});
 			});
 
-		// License section
+		new Setting(containerEl)
+			.setName(t(locale, "settingAutoSyncName"))
+			.setDesc(t(locale, "settingAutoSyncDesc"))
+			.addToggle((toggle) => {
+				toggle.setValue(settings.autoSyncScheduleFields).onChange(async (val) => {
+					settings.autoSyncScheduleFields = val;
+					await this.plugin.saveSettings();
+				});
+			});
+
 		new Setting(containerEl).setName(t(locale, "sectionLicense")).setHeading();
 
 		const licenseStatus = this.plugin.getLicensePayload();
@@ -83,7 +382,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				btn.setButtonText(t(locale, "settingLicenseRemove")).onClick(async () => {
 					await this.plugin.clearLicenseKey();
 					new Notice(t(locale, "licenseNoticeRemoved"));
-					this.display();
+					this.renderLegacySettings();
 				});
 			});
 		} else {
@@ -116,14 +415,13 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 							new Notice(
 								t(locale, "licenseNoticeActivated", { id: result.payload.i }),
 							);
-							this.display();
+							this.renderLegacySettings();
 						} else {
 							new Notice(t(locale, mapLicenseErrorKey(result.errorCode)));
 						}
 					});
 			});
 
-		// Report appearance section
 		new Setting(containerEl).setName(t(locale, "sectionAppearance")).setHeading();
 
 		new Setting(containerEl)
@@ -199,7 +497,6 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 				});
 			});
 
-		// CSV export section
 		new Setting(containerEl).setName(t(locale, "sectionCsv")).setHeading();
 
 		new Setting(containerEl)

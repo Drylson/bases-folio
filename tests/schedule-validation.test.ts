@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+	canonicalPriorityLabel,
 	canonicalStatusLabel,
 	clampProgress,
+	detectCanonicalPriority,
 	detectCanonicalStatus,
+	detectStatusLanguage,
+	enforceDateRange,
 	normalizeScheduleForSave,
+	resolveInitialPriority,
 	resolveInitialStatusAndProgress,
+	resolvePriorityForSave,
+	sanitizeNoteFileName,
 	syncProgressForStatusChange,
 	syncStatusForProgressChange,
 	validateDateRange,
@@ -177,5 +184,58 @@ describe("schedule validation and status/progress sync", () => {
 				progress: 35,
 			},
 		});
+	});
+
+	it("clamps inverted end dates automatically via enforceDateRange", () => {
+		expect(enforceDateRange("2026-12-10", "2026-12-20", "end")).toEqual({
+			startDate: "2026-12-10",
+			endDate: "2026-12-20",
+			adjusted: false,
+		});
+		expect(enforceDateRange("2026-12-20", "2026-12-10", "end")).toEqual({
+			startDate: "2026-12-20",
+			endDate: "2026-12-20",
+			adjusted: true,
+		});
+		expect(enforceDateRange("2026-12-25", "2026-12-20", "start")).toEqual({
+			startDate: "2026-12-25",
+			endDate: "2026-12-25",
+			adjusted: true,
+		});
+		expect(enforceDateRange("2026-12-25", "", "start")).toEqual({
+			startDate: "2026-12-25",
+			endDate: "",
+			adjusted: false,
+		});
+	});
+
+	it("normalizes ordered priorities, detects status language, and sanitizes task filenames", () => {
+		expect(detectCanonicalPriority("High")).toBe("high");
+		expect(detectCanonicalPriority("Alta")).toBe("high");
+		expect(detectCanonicalPriority("Medium")).toBe("medium");
+		expect(detectCanonicalPriority("Media")).toBe("medium");
+		expect(detectCanonicalPriority("Low")).toBe("low");
+		expect(detectCanonicalPriority("Baja")).toBe("low");
+		expect(detectCanonicalPriority("")).toBe("");
+		expect(detectCanonicalPriority("Blocker")).toBeNull();
+
+		expect(canonicalPriorityLabel("high", "es")).toBe("Alta");
+		expect(canonicalPriorityLabel("medium", "en")).toBe("Medium");
+		expect(canonicalPriorityLabel("low", "es")).toBe("Baja");
+
+		expect(resolveInitialPriority("Urgente")).toEqual({ priorityKey: "high", customPriority: "" });
+		expect(resolveInitialPriority("Critical-Q1")).toEqual({ priorityKey: "custom", customPriority: "Critical-Q1" });
+		expect(resolvePriorityForSave("medium", "", "es")).toBe("Media");
+		expect(resolvePriorityForSave("custom", "P0", "en")).toBe("P0");
+		expect(resolvePriorityForSave("", "", "en")).toBe("");
+
+		expect(detectStatusLanguage("Completado", "en")).toBe("es");
+		expect(detectStatusLanguage("En curso", "en")).toBe("es");
+		expect(detectStatusLanguage("In progress", "es")).toBe("en");
+		expect(detectStatusLanguage("Done", "es")).toBe("en");
+		expect(detectStatusLanguage("Custom", "es")).toBe("es");
+
+		expect(sanitizeNoteFileName("Plan / Q1: Launch *now*?")).toBe("Plan Q1 Launch now");
+		expect(sanitizeNoteFileName("   ...  ")).toBe("Untitled task");
 	});
 });

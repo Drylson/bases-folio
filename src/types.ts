@@ -18,6 +18,7 @@ export interface BasesFolioSettings {
 	brandFooter: string;
 	csvIncludeBom: boolean;
 	csvSanitizeFormulas: boolean;
+	autoSyncScheduleFields: boolean;
 	checkoutUrl: string;
 	licenseKey: string;
 }
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: BasesFolioSettings = {
 	brandFooter: "",
 	csvIncludeBom: true,
 	csvSanitizeFormulas: true,
+	autoSyncScheduleFields: true,
 	checkoutUrl: "https://www.patreon.com/basesfolio/shop",
 	licenseKey: "",
 };
@@ -54,6 +56,7 @@ export interface NormalizedRow {
 	endDate: Date | null;
 	progress: number | null;
 	status: string;
+	priority?: string;
 	isMilestone: boolean;
 }
 

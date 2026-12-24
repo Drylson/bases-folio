@@ -1,0 +1,11 @@
+{
+	"id": "bases-folio",
+	"name": "Bases Folio",
+	"version": "1.0.0",
+	"minAppVersion": "1.10.0",
+	"description": "Create interactive Gantt timelines and export styled PDF, Excel (.xlsx), HTML, SVG, and CSV reports from Bases on desktop and mobile.",
+	"author": "Drylson",
+	"authorUrl": "https://github.com/Drylson/bases-folio",
+	"fundingUrl": "https://www.patreon.com/basesfolio/shop",
+	"isDesktopOnly": false
+}

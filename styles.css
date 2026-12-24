@@ -1,0 +1,400 @@
+/* Bases Folio — scoped styles using Obsidian theme variables (Desktop & Mobile) */
+
+.bf-view-root {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+	color: var(--text-normal);
+}
+
+/* Toolbar */
+.bf-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+.bf-zoom-group,
+.bf-export-group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.bf-toolbar-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	margin-right: 4px;
+	font-weight: 600;
+}
+
+.bf-zoom-btn,
+.bf-export-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 4px 10px;
+	border-radius: var(--radius-s);
+	cursor: pointer;
+	height: auto;
+	line-height: 1.4;
+}
+
+.bf-zoom-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: var(--interactive-accent);
+}
+
+.bf-zoom-btn.is-locked,
+.bf-export-btn.is-locked {
+	color: var(--text-muted);
+	border-style: dashed;
+}
+
+/* KPI Strip */
+.bf-kpi-strip {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+	gap: 8px;
+}
+
+.bf-kpi-card {
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	padding: 10px 12px;
+}
+
+.bf-kpi-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.bf-kpi-value {
+	font-size: 1.3rem;
+	font-weight: 700;
+	margin-top: 2px;
+	color: var(--text-normal);
+}
+
+.bf-kpi-card.is-done .bf-kpi-value {
+	color: var(--color-green);
+}
+
+.bf-kpi-card.is-active .bf-kpi-value {
+	color: var(--interactive-accent);
+}
+
+.bf-kpi-card.is-overdue .bf-kpi-value {
+	color: var(--color-red);
+}
+
+/* Interactive SVG Gantt */
+.bf-gantt-scroll {
+	overflow-x: auto;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	-webkit-overflow-scrolling: touch;
+}
+
+.bf-gantt-svg {
+	display: block;
+	font-family: var(--font-interface);
+}
+
+.bf-gantt-header-bg {
+	fill: var(--background-secondary);
+}
+
+.bf-gantt-header-title {
+	fill: var(--text-normal);
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.bf-gantt-tick-sub {
+	fill: var(--text-muted);
+	font-size: 10px;
+}
+
+.bf-gantt-tick-main {
+	fill: var(--text-normal);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.bf-gantt-grid-line {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+	opacity: 0.65;
+}
+
+.bf-gantt-grid-major {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1.25;
+}
+
+.bf-gantt-divider {
+	stroke: var(--background-modifier-border-hover);
+	stroke-width: 1.5;
+}
+
+.bf-gantt-group-bg {
+	fill: var(--background-secondary-alt);
+}
+
+.bf-gantt-group-label {
+	fill: var(--text-normal);
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.bf-gantt-row-alt {
+	fill: var(--background-secondary);
+	opacity: 0.4;
+}
+
+.bf-gantt-row-label {
+	fill: var(--text-normal);
+	font-size: 12px;
+}
+
+.bf-gantt-bar-group {
+	cursor: pointer;
+}
+
+.bf-gantt-bar-group:hover .bf-gantt-row-label {
+	fill: var(--interactive-accent);
+}
+
+.bf-gantt-bar-group:hover .bf-gantt-bar-track {
+	opacity: 0.9;
+}
+
+.bf-gantt-bar-meta {
+	fill: var(--text-muted);
+	font-size: 10px;
+}
+
+/* Status tones */
+.bf-tone-done .bf-gantt-bar-track {
+	fill: color-mix(in srgb, var(--color-green) 35%, transparent);
+}
+.bf-tone-done .bf-gantt-bar-fill,
+.bf-tone-done .bf-gantt-milestone {
+	fill: var(--color-green);
+}
+
+.bf-tone-in-progress .bf-gantt-bar-track {
+	fill: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
+}
+.bf-tone-in-progress .bf-gantt-bar-fill,
+.bf-tone-in-progress .bf-gantt-milestone {
+	fill: var(--interactive-accent);
+}
+
+.bf-tone-blocked .bf-gantt-bar-track {
+	fill: color-mix(in srgb, var(--color-orange) 35%, transparent);
+}
+.bf-tone-blocked .bf-gantt-bar-fill,
+.bf-tone-blocked .bf-gantt-milestone {
+	fill: var(--color-orange);
+}
+
+.bf-tone-overdue .bf-gantt-bar-track {
+	fill: color-mix(in srgb, var(--color-red) 35%, transparent);
+}
+.bf-tone-overdue .bf-gantt-bar-fill,
+.bf-tone-overdue .bf-gantt-milestone {
+	fill: var(--color-red);
+}
+
+.bf-tone-planned .bf-gantt-bar-track {
+	fill: var(--background-modifier-border);
+}
+.bf-tone-planned .bf-gantt-bar-fill,
+.bf-tone-planned .bf-gantt-milestone {
+	fill: var(--text-muted);
+}
+
+.bf-gantt-today-line {
+	stroke: var(--color-red);
+	stroke-width: 1.5;
+	stroke-dasharray: 4 3;
+}
+
+.bf-gantt-today-pill {
+	fill: var(--color-red);
+}
+
+.bf-gantt-today-text {
+	fill: var(--text-on-accent);
+	font-size: 8.5px;
+	font-weight: 700;
+}
+
+/* Legend & hints */
+.bf-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.bf-legend-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.bf-legend-dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	display: inline-block;
+	background: var(--text-muted);
+}
+
+.bf-legend-dot.is-done {
+	background: var(--color-green);
+}
+.bf-legend-dot.is-in-progress {
+	background: var(--interactive-accent);
+}
+.bf-legend-dot.is-blocked {
+	background: var(--color-orange);
+}
+.bf-legend-dot.is-overdue {
+	background: var(--color-red);
+}
+
+.bf-hint-banner {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	background: var(--background-secondary);
+	border-left: 3px solid var(--interactive-accent);
+	padding: 6px 10px;
+	border-radius: var(--radius-s);
+}
+
+/* Quick edit list */
+.bf-quick-list {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	overflow: hidden;
+}
+
+.bf-quick-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+}
+
+.bf-quick-row:last-child {
+	border-bottom: none;
+}
+
+.bf-quick-title {
+	flex: 1 1 auto;
+	font-size: var(--font-ui-small);
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.bf-quick-meta {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.bf-quick-edit-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 3px 9px;
+	height: auto;
+	cursor: pointer;
+}
+
+/* Empty states & modals */
+.bf-empty-state {
+	text-align: center;
+	padding: 32px 16px;
+	border: 1px dashed var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+}
+
+.bf-empty-state h3 {
+	margin: 0 0 8px;
+}
+
+.bf-empty-state p {
+	color: var(--text-muted);
+	margin: 0 0 14px;
+}
+
+.bf-modal-lead {
+	color: var(--text-normal);
+	margin-top: 0;
+}
+
+.bf-pro-list {
+	padding-left: 20px;
+	margin: 12px 0;
+	color: var(--text-normal);
+}
+
+.bf-pro-list li {
+	margin-bottom: 6px;
+}
+
+.bf-modal-note {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	margin-top: 10px;
+}
+
+.bf-modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 18px;
+}
+
+/* Mobile responsiveness */
+@media (max-width: 640px) {
+	.bf-view-root {
+		padding: 8px;
+		gap: 10px;
+	}
+	.bf-toolbar {
+		flex-direction: column;
+		align-items: stretch;
+	}
+	.bf-zoom-btn,
+	.bf-export-btn {
+		padding: 6px 10px;
+	}
+	.bf-quick-row {
+		flex-wrap: wrap;
+	}
+	.bf-quick-meta {
+		order: 3;
+		width: 100%;
+	}
+}

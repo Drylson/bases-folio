@@ -1,0 +1,9 @@
+node_modules/
+main.js
+*.js.map
+.DS_Store
+dist/
+tools/.secrets/
+coverage/
+*.log
+docs/

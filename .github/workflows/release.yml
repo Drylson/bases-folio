@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-and-release:
@@ -28,10 +30,18 @@ jobs:
           npm test
           npm run build
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" main.js manifest.json styles.css \
             --title "Bases Folio ${GITHUB_REF_NAME}" \
-            --notes "Initial release of Bases Folio (v${GITHUB_REF_NAME}): interactive Gantt/Timeline view for Obsidian Bases plus CSV, Markdown/Mermaid, vector PDF, 2-sheet Excel (.xlsx), standalone HTML, and vector SVG exports on desktop and mobile."
+            --notes "Release Bases Folio v${GITHUB_REF_NAME}: interactive Gantt/Timeline view for Obsidian Bases plus CSV, Markdown/Mermaid, vector PDF, 2-sheet Excel (.xlsx), standalone HTML, and vector SVG exports on desktop and mobile. Includes fixed authorUrl and GitHub artifact attestations."

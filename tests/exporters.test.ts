@@ -401,4 +401,184 @@ describe("v2.2.0 paginated PDF Gantt, actionable risks, and Unlimited workload e
 	});
 });
 
+interface ParsedPdfText {
+	font: string;
+	size: number;
+	x: number;
+	y: number;
+	text: string;
+	w: number;
+}
+
+function unescapePdfLiteral(raw: string): string {
+	return raw.replace(/\\([()\\]|\d{3})/g, (_m, tok: string) => {
+		if (tok === "(" || tok === ")" || tok === "\\") return tok;
+		return String.fromCharCode(Number.parseInt(tok, 8));
+	});
+}
+
+function extractPdfPageTexts(pdfBytes: Uint8Array): ParsedPdfText[][] {
+	const latin = latin1.decode(pdfBytes);
+	const pages: ParsedPdfText[][] = [];
+	const streamRegex = /stream\n([\s\S]*?)\nendstream/g;
+	let sm: RegExpExecArray | null;
+	while ((sm = streamRegex.exec(latin)) !== null) {
+		const body = sm[1] ?? "";
+		if (!body.includes("BT ")) continue;
+		const items: ParsedPdfText[] = [];
+		const textRegex = /BT \/F([12]) ([\d.]+) Tf [\d. ]+ rg 1 0 0 1 ([\d.-]+) ([\d.-]+) Tm \(([\s\S]*?)\) Tj ET/g;
+		let tm: RegExpExecArray | null;
+		while ((tm = textRegex.exec(body)) !== null) {
+			const font = tm[1] ?? "1";
+			const size = Number.parseFloat(tm[2] ?? "8");
+			const x = Number.parseFloat(tm[3] ?? "0");
+			const y = Number.parseFloat(tm[4] ?? "0");
+			const text = unescapePdfLiteral(tm[5] ?? "");
+			const w = text.length * size * (font === "2" ? 0.58 : 0.53);
+			items.push({ font, size, x, y, text, w });
+		}
+		pages.push(items);
+	}
+	return pages;
+}
+
+describe("v2.2.1 PDF zero-overlap geometry and clean wikilinks", () => {
+	function makeRichProjectDataset(): NormalizedDataset {
+		const base = makeDataset(6);
+		base.columns.push(
+			{ id: "note.owner", label: "owner" },
+			{ id: "note.priority", label: "priority" },
+			{ id: "note.depends_on", label: "depends_on" },
+		);
+		base.rows.forEach((row, idx) => {
+			row.fileName = `0${idx + 1} Task alpha ${idx + 1}`;
+			row.startDate = toUtcDate(2026, 10, 1 + idx * 2);
+			row.endDate = toUtcDate(2026, 10, 10 + idx * 2);
+			row.baselineEnd = toUtcDate(2026, 10, 6 + idx * 2);
+			row.status = idx === 0 ? "Done" : idx < 4 ? "In progress" : "Planned";
+			row.progress = idx === 0 ? 100 : 30;
+			row.owner = idx % 2 === 0 ? "Alex, Jordan" : "Alex";
+			row.assignees = idx % 2 === 0 ? ["Alex", "Jordan"] : ["Alex"];
+			row.priority = idx % 2 === 0 ? "High" : "Medium";
+			row.dependsOn = idx > 0 ? [`0${idx} Task alpha ${idx}`] : [];
+			row.values["file.name"] = row.fileName;
+			row.values["note.owner"] = row.owner;
+			row.values["note.priority"] = row.priority;
+			row.values["note.depends_on"] =
+				idx === 1
+					? "[[Projects/02 Architecture blueprint|Arch Blueprint]]"
+					: idx > 1
+						? "[[Projects/02 Architecture blueprint]]"
+						: "";
+		});
+		return base;
+	}
+
+	it("never overlaps text, respects footer margins, keeps headings below risk bullets, and cleans wikilinks across A4/Letter Landscape & Portrait", () => {
+		const ds = makeRichProjectDataset();
+		const presets = [
+			{ pageSize: "a4" as const, orientation: "landscape" as const, height: 595.28 },
+			{ pageSize: "a4" as const, orientation: "portrait" as const, height: 841.89 },
+			{ pageSize: "letter" as const, orientation: "landscape" as const, height: 612 },
+			{ pageSize: "letter" as const, orientation: "portrait" as const, height: 792 },
+		];
+
+		for (const preset of presets) {
+			const bytes = buildPdfReport(
+				ds,
+				makeOptions({
+					format: "pdf",
+					locale: "en",
+					pageSize: preset.pageSize,
+					orientation: preset.orientation,
+					today: toUtcDate(2026, 11, 25)!,
+					sections: {
+						includeKpis: true,
+						includeGantt: true,
+						includeRisks: true,
+						includeWorkload: true,
+						includeTable: true,
+					},
+				}),
+			);
+			const pages = extractPdfPageTexts(bytes);
+			expect(pages.length).toBeGreaterThanOrEqual(1);
+
+			let lastBulletPos: { page: number; y: number } | null = null;
+			let detailsHeadingPos: { page: number; y: number; size: number } | null = null;
+
+			pages.forEach((items, pageIdx) => {
+				for (const item of items) {
+					expect(item.y).toBeLessThan(preset.height - 10);
+					// Ignore footer line itself (topY = height - 22 => pdf y = 22)
+					if (Math.abs(item.y - 22) > 0.5) {
+						expect(item.y).toBeGreaterThan(33);
+					}
+					if (item.text.startsWith("- ")) {
+						if (!lastBulletPos || pageIdx > lastBulletPos.page || (pageIdx === lastBulletPos.page && item.y < lastBulletPos.y)) {
+							lastBulletPos = { page: pageIdx, y: item.y };
+						}
+					}
+					if (item.text === "Item details") {
+						detailsHeadingPos = { page: pageIdx, y: item.y, size: item.size };
+					}
+					expect(item.text).not.toContain("[[");
+					expect(item.text).not.toContain("]]");
+				}
+
+				for (let i = 0; i < items.length; i += 1) {
+					for (let j = i + 1; j < items.length; j += 1) {
+						const a = items[i]!;
+						const b = items[j]!;
+						const xOverlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+						if (xOverlap > 1) {
+							expect(
+								Math.abs(a.y - b.y),
+								`${preset.pageSize}/${preset.orientation} p${pageIdx + 1}: "${a.text}" vs "${b.text}"`,
+							).toBeGreaterThanOrEqual(Math.min(a.size, b.size) * 0.9);
+						}
+					}
+				}
+			});
+
+			expect(lastBulletPos).not.toBeNull();
+			expect(detailsHeadingPos).not.toBeNull();
+			if (lastBulletPos && detailsHeadingPos) {
+				if (detailsHeadingPos.page === lastBulletPos.page) {
+					expect(detailsHeadingPos.y).toBeLessThan(lastBulletPos.y - detailsHeadingPos.size);
+				} else {
+					expect(detailsHeadingPos.page).toBeGreaterThan(lastBulletPos.page);
+				}
+			}
+
+			const fullPdfText = latin1.decode(bytes);
+			expect(fullPdfText).toContain("02 Architecture blueprint");
+			expect(fullPdfText).toContain("Arch Blueprint");
+		}
+
+		// Also verify HTML cleans wikilinks while preserving XSS escaping
+		const xssDs = makeRichProjectDataset();
+		xssDs.rows[1]!.values["note.depends_on"] = "[[<script>bad</script>|Safe Alias]]";
+		const html = buildHtmlReport(
+			xssDs,
+			makeOptions({
+				format: "html",
+				locale: "en",
+				sections: {
+					includeKpis: false,
+					includeGantt: false,
+					includeRisks: false,
+					includeWorkload: false,
+					includeTable: true,
+				},
+			}),
+		);
+		expect(html).not.toContain("[[Projects/02 Architecture blueprint]]");
+		expect(html).toContain("02 Architecture blueprint");
+		expect(html).toContain("Safe Alias");
+		expect(html).not.toContain("<script>bad</script>");
+	});
+});
+
+
 

@@ -10,12 +10,16 @@
 
 ## English
 
-**Bases Folio v2.2.0** turns Obsidian's core **Bases** plugin into a complete, local-first **project planning and executive client reporting suite** (`bases-folio-timeline`). Everything runs **100% offline** in your vault — zero servers, zero telemetry, zero accounts, and full desktop + mobile support (`isDesktopOnly: false`).
+**Bases Folio v2.2.1** turns Obsidian's core **Bases** plugin into a complete, local-first **project planning and executive client reporting suite** (`bases-folio-timeline`). Everything runs **100% offline** in your vault — zero servers, zero telemetry, zero accounts, and full desktop + mobile support (`isDesktopOnly: false`).
 
-### What's new in v2.2.0
+### What's new in v2.2.1
 
-- **Multi-Page Paginated Vector PDF Gantt (Pro):** vector PDF reports now paginate across **every** scheduled task with repeated headers, date ticks, weekend shading, Today lines, and intra-slice dependency connectors — searchable text, zero truncation, zero raster bloat.
-- **Actionable Risk Breakdown Across PDF & HTML (Pro):** exported reports now list concrete overdue tasks, dependency conflicts, circular chains, baseline slippage, and overloaded assignees right below the summary card (and accurately show **`Unlimited`** across PDF, HTML, and Excel when daily overload limits are turned off).
+- **Zero-Overlap Paginated Vector PDF & Clean Wikilinks:** downward-flowing section headings, strict footer margin guard, right-edge/tick collision clamping, content-aware table column widths, and automatic Obsidian wikilink cleanup (`[[path/Note|Alias]]` → `Alias` / `Note`) across **PDF** and **HTML** reports.
+
+### Highlights from v2.2.0
+
+- **Multi-Page Paginated Vector PDF Gantt (Pro):** vector PDF reports paginate across **every** scheduled task with repeated headers, date ticks, weekend shading, Today lines, and intra-slice dependency connectors — searchable text, zero truncation, zero raster bloat.
+- **Actionable Risk Breakdown Across PDF & HTML (Pro):** exported reports list concrete overdue tasks, dependency conflicts, circular chains, baseline slippage, and overloaded assignees right below the summary card (and accurately show **`Unlimited`** across PDF, HTML, and Excel when daily overload limits are turned off).
 - **Real Data-Driven Report Studio Live Preview & Filtered Export Toggle:** preview your **actual** KPIs, Health Score, scaled Gantt bars (or scheduled `.ics` calendar events), logo filename, and accent color directly inside Report Studio, and choose **Export filtered tasks only** whenever quick filters are active.
 - **Cross-Tab `Studio` Access & Hardened Touch Drag/Cancel:** jump straight to Report Studio from **Timeline**, **Board**, **Workload** (*Full roadmap*), and **Insights** (*Risk audit*). Pointer cancellations restore full bar, progress fill, label, and resize handle geometry cleanly without accidental note opens, and Kanban column `dragleave` flicker is eliminated.
 
@@ -97,9 +101,13 @@ npm run build
 
 ## Español
 
-**Bases Folio v2.2.0** convierte el plugin oficial **Bases** de Obsidian en una **suite profesional completa de planificación de proyectos e informes ejecutivos para clientes** (`bases-folio-timeline`). Todo funciona **100% en local y sin conexión**, sin servidores, sin telemetría, sin cuentas y compatible con escritorio, iOS y Android (`isDesktopOnly: false`).
+**Bases Folio v2.2.1** convierte el plugin oficial **Bases** de Obsidian en una **suite profesional completa de planificación de proyectos e informes ejecutivos para clientes** (`bases-folio-timeline`). Todo funciona **100% en local y sin conexión**, sin servidores, sin telemetría, sin cuentas y compatible con escritorio, iOS y Android (`isDesktopOnly: false`).
 
-### Novedades de v2.2.0
+### Novedades de v2.2.1
+
+- **PDF vectorial paginado sin solapamientos y wikilinks limpios:** encabezados con flujo descendente, margen estricto sobre el pie de página, recorte de etiquetas/barras en el borde derecho, anchos de columna adaptados al contenido y limpieza automática de wikilinks (`[[ruta/Nota|Alias]]` → `Alias` / `Nota`) en informes **PDF** y **HTML**.
+
+### Destacado de v2.2.0
 
 - **Gantt vectorial paginado multipágina en PDF (Pro):** los informes PDF ahora paginan **todas** las tareas con fecha repitiendo encabezados, fechas, fines de semana, línea de Hoy y flechas de dependencia intra-página — texto seleccionable y cero truncamientos.
 - **Desglose accionable de riesgos en PDF y HTML (Pro):** los informes muestran las tareas vencidas concretas, conflictos de dependencia, ciclos, desviaciones de línea base y personas sobrecargadas justo debajo del resumen (y reflejan correctamente **`Sin límite`** en PDF, HTML y Excel cuando desactivas el tope diario).

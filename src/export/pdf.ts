@@ -99,7 +99,18 @@ function num(n: number): string {
 }
 
 function approxCharWidth(fontSize: number, bold: boolean): number {
-	return fontSize * (bold ? 0.56 : 0.51);
+	return fontSize * (bold ? 0.58 : 0.53);
+}
+
+function formatReportCellText(raw: string): string {
+	return raw.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_match, target: string, alias?: string) => {
+		if (alias && alias.trim()) {
+			return alias.trim();
+		}
+		const trimmed = target.trim();
+		const slashIdx = trimmed.lastIndexOf("/");
+		return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+	});
 }
 
 function truncateToWidth(text: string, maxWidthPt: number, fontSize: number, bold = false): string {
@@ -263,6 +274,19 @@ class PdfPageCanvas {
 	}
 }
 
+const SECTION_GAP = 18;
+
+function drawSectionHeading(
+	canvas: PdfPageCanvas,
+	x: number,
+	y: number,
+	heading: string,
+	fontSize = 11,
+): number {
+	canvas.text(x, y + fontSize, heading, fontSize, "#0f172a", true);
+	return y + fontSize + 7;
+}
+
 function drawPaginatedGanttSection(
 	pages: PdfPageCanvas[],
 	initialPage: PdfPageCanvas,
@@ -285,6 +309,8 @@ function drawPaginatedGanttSection(
 	const headerH = 22;
 	const rowH = 16;
 	const labelW = Math.min(170, availableWidth * 0.28);
+	const chartLeft = margin + labelW;
+	const chartRight = margin + availableWidth;
 	const chartW = availableWidth - labelW;
 	const totalDays = Math.max(
 		1,
@@ -299,13 +325,14 @@ function drawPaginatedGanttSection(
 	let offset = 0;
 
 	while (offset < layout.bars.length) {
-		if (startY + headerH + rowH + 14 > bottomLimit) {
+		const minNeeded = 18 + headerH + rowH + 6;
+		if (startY + minNeeded > bottomLimit) {
 			activePage = new PdfPageCanvas(pageWidth, pageHeight);
 			pages.push(activePage);
-			startY = margin + 12;
+			startY = margin;
 		}
-		const availableH = bottomLimit - startY;
-		const maxBars = Math.max(1, Math.floor((availableH - headerH - 8) / rowH));
+		const availableH = bottomLimit - (startY + 18);
+		const maxBars = Math.max(1, Math.floor((availableH - headerH - 6) / rowH));
 		const slice = layout.bars.slice(offset, offset + maxBars);
 		const boxHeight = headerH + slice.length * rowH + 6;
 		const heading =
@@ -313,29 +340,38 @@ function drawPaginatedGanttSection(
 				? `${t(locale, "reportTimelineHeading")} (${offset + 1}-${offset + slice.length} / ${layout.bars.length})`
 				: t(locale, "reportTimelineHeading");
 
-		activePage.text(margin, startY - 6, heading, 11, "#0f172a", true);
+		const boxTop = drawSectionHeading(activePage, margin, startY, heading, 11);
 
-		// Weekend shading
+		// Weekend shading clamped inside chart bounds
 		if (flags.showWeekends) {
 			for (const band of layout.weekendBands) {
-				const bx = margin + labelW + (band.x / layout.timelineWidth) * chartW;
-				const bw = Math.max(1, (band.width / layout.timelineWidth) * chartW);
-				activePage.fillRect(bx, startY + headerH, bw, boxHeight - headerH, palette.weekend);
+				const rawBx = chartLeft + (band.x / layout.timelineWidth) * chartW;
+				const rawRight = rawBx + (band.width / layout.timelineWidth) * chartW;
+				const bx = Math.max(chartLeft, Math.min(chartRight, rawBx));
+				const bw = Math.max(0, Math.min(chartRight, rawRight) - bx);
+				if (bw > 0.5) {
+					activePage.fillRect(bx, boxTop + headerH, bw, boxHeight - headerH, palette.weekend);
+				}
 			}
 		}
 
-		activePage.fillRect(margin, startY, availableWidth, headerH, palette.tableHeaderBg);
-		activePage.text(margin + 6, startY + 14, t(locale, "reportColItem"), 8, palette.tableHeaderFg, true);
+		activePage.fillRect(margin, boxTop, availableWidth, headerH, palette.tableHeaderBg);
+		activePage.text(margin + 6, boxTop + 14, t(locale, "reportColItem"), 8, palette.tableHeaderFg, true);
 
+		let lastTickRightX = chartLeft + 2;
 		for (let i = 0; i < layout.ticks.length; i += 1) {
 			const tick = layout.ticks[i];
 			if (!tick) continue;
 			const frac = (tick.date.getTime() - layout.minDate.getTime()) / 86_400_000 / totalDays;
 			if (frac < 0 || frac > 1) continue;
-			const tx = margin + labelW + frac * chartW;
-			activePage.line(tx, startY + headerH, tx, startY + boxHeight, "#e2e8f0", 0.4);
+			const tx = chartLeft + frac * chartW;
+			activePage.line(tx, boxTop + headerH, tx, boxTop + boxHeight, "#e2e8f0", 0.4);
 			if (i % step === 0) {
-				activePage.text(tx + 3, startY + 14, tick.label, 7.2, palette.tableHeaderFg, false);
+				const estW = tick.label.length * approxCharWidth(7.2, false);
+				if (tx + 3 >= lastTickRightX && tx + 3 + estW <= chartRight - 2) {
+					activePage.text(tx + 3, boxTop + 14, tick.label, 7.2, palette.tableHeaderFg, false);
+					lastTickRightX = tx + 3 + estW + 6;
+				}
 			}
 		}
 
@@ -344,11 +380,11 @@ function drawPaginatedGanttSection(
 		const hasAnyPriority = slice.some((b) => Boolean(b.priorityTone));
 
 		slice.forEach((bar, idx) => {
-			const ry = startY + headerH + idx * rowH;
+			const ry = boxTop + headerH + idx * rowH;
 			if (idx % 2 === 1) {
 				activePage.fillRect(margin, ry, availableWidth, rowH, palette.zebra);
 			}
-			activePage.line(margin, ry + rowH, margin + availableWidth, ry + rowH, "#e2e8f0", 0.35);
+			activePage.line(margin, ry + rowH, chartRight, ry + rowH, "#e2e8f0", 0.35);
 
 			if (bar.priorityTone) {
 				const dotHex =
@@ -373,8 +409,10 @@ function drawPaginatedGanttSection(
 			const startFrac = (bar.startDate.getTime() - layout.minDate.getTime()) / 86_400_000 / totalDays;
 			const endFrac =
 				((bar.endDate.getTime() - layout.minDate.getTime()) / 86_400_000 + 1) / totalDays;
-			const bx = margin + labelW + Math.max(0, startFrac) * chartW;
-			const bw = Math.max(4, Math.min(1, endFrac) * chartW - Math.max(0, startFrac) * chartW);
+			const rawBx = chartLeft + Math.max(0, startFrac) * chartW;
+			const rawRight = chartLeft + Math.min(1, endFrac) * chartW;
+			const bx = Math.max(chartLeft, Math.min(chartRight - 6, rawBx));
+			const bw = Math.max(4, Math.min(chartRight - 2 - bx, rawRight - bx));
 			barCoords.push({ bx, bw, ry, barY: ry + 3, barH: rowH - 7, isMilestone: bar.isMilestone });
 		});
 
@@ -387,12 +425,13 @@ function drawPaginatedGanttSection(
 				const fromC = barCoords[dep.fromIndex - offset];
 				const toC = barCoords[dep.toIndex - offset];
 				if (!fromC || !toC) continue;
-				const x1 = fromC.isMilestone ? fromC.bx + 8 : fromC.bx + fromC.bw;
+				const x1 = Math.min(chartRight - 2, fromC.isMilestone ? fromC.bx + 8 : fromC.bx + fromC.bw);
 				const y1 = fromC.ry + rowH / 2;
-				const x2 = toC.bx;
+				const x2 = Math.max(chartLeft, toC.bx);
 				const y2 = toC.ry + rowH / 2;
 				const stroke = dep.isConflict ? "#dc2626" : flags.showCriticalPath && dep.isCritical ? "#0891b2" : "#94a3b8";
-				const midX = x2 >= x1 + 8 ? (x1 + x2) / 2 : x1 + 5;
+				const rawMidX = x2 >= x1 + 8 ? (x1 + x2) / 2 : x1 + 5;
+				const midX = Math.max(chartLeft + 2, Math.min(chartRight - 2, rawMidX));
 				activePage.line(x1, y1, midX, y1, stroke, 0.7, dep.isConflict);
 				activePage.line(midX, y1, midX, y2, stroke, 0.7, dep.isConflict);
 				activePage.line(midX, y2, x2, y2, stroke, 0.7, dep.isConflict);
@@ -409,13 +448,16 @@ function drawPaginatedGanttSection(
 			if (flags.showBaseline && bar.baselineStart && bar.baselineEnd) {
 				const bsf = (bar.baselineStart.getTime() - layout.minDate.getTime()) / 86_400_000 / totalDays;
 				const bef = ((bar.baselineEnd.getTime() - layout.minDate.getTime()) / 86_400_000 + 1) / totalDays;
-				const bpx = margin + labelW + Math.max(0, bsf) * chartW;
-				const bpw = Math.max(3, Math.min(1, bef) * chartW - Math.max(0, bsf) * chartW);
+				const rawBpx = chartLeft + Math.max(0, bsf) * chartW;
+				const rawBpRight = chartLeft + Math.min(1, bef) * chartW;
+				const bpx = Math.max(chartLeft, Math.min(chartRight - 4, rawBpx));
+				const bpw = Math.max(3, Math.min(chartRight - 2 - bpx, rawBpRight - bpx));
 				activePage.fillRect(bpx, coords.barY + coords.barH + 1, bpw, 2.2, "#94a3b8");
 			}
 
 			if (coords.isMilestone) {
-				activePage.diamond(coords.bx + 4, coords.ry + rowH / 2, 4.2, colors.progress, isCrit ? "#0891b2" : undefined);
+				const cx = Math.min(chartRight - 6, coords.bx + 4);
+				activePage.diamond(cx, coords.ry + rowH / 2, 4.2, colors.progress, isCrit ? "#0891b2" : undefined);
 			} else {
 				activePage.fillRect(coords.bx, coords.barY, coords.bw, coords.barH, colors.fill);
 				if (bar.progress > 0) {
@@ -427,19 +469,19 @@ function drawPaginatedGanttSection(
 			}
 		});
 
-		activePage.line(margin + labelW, startY, margin + labelW, startY + boxHeight, "#94a3b8", 0.7);
+		activePage.line(chartLeft, boxTop, chartLeft, boxTop + boxHeight, "#94a3b8", 0.7);
 		if (todayFrac >= 0 && todayFrac <= 1) {
-			const todayX = margin + labelW + todayFrac * chartW;
-			activePage.line(todayX, startY + headerH, todayX, startY + boxHeight, "#dc2626", 0.9, true);
+			const todayX = chartLeft + todayFrac * chartW;
+			activePage.line(todayX, boxTop + headerH, todayX, boxTop + boxHeight, "#dc2626", 0.9, true);
 		}
-		activePage.strokeRect(margin, startY, availableWidth, boxHeight, "#cbd5e1", 0.6);
+		activePage.strokeRect(margin, boxTop, availableWidth, boxHeight, "#cbd5e1", 0.6);
 
 		offset += slice.length;
-		startY += boxHeight;
+		startY = boxTop + boxHeight + SECTION_GAP;
 		if (offset < layout.bars.length) {
 			activePage = new PdfPageCanvas(pageWidth, pageHeight);
 			pages.push(activePage);
-			startY = margin + 12;
+			startY = margin;
 		}
 	}
 
@@ -587,7 +629,7 @@ export function buildPdfReport(
 	const margin = 32;
 	const contentW = width - margin * 2;
 	const footerY = height - 22;
-	const bottomLimit = height - 38;
+	const bottomLimit = height - 42;
 	const rowHeight = 16;
 	const tableHeaderHeight = 18;
 	const template = options.template ?? "executive";
@@ -620,7 +662,7 @@ export function buildPdfReport(
 		if (yCursor + neededH > bottomLimit) {
 			const next = new PdfPageCanvas(width, height);
 			pages.push(next);
-			return { page: next, y: margin + 12 };
+			return { page: next, y: margin };
 		}
 		return { page: active, y: yCursor };
 	};
@@ -663,7 +705,7 @@ export function buildPdfReport(
 	page1.text(width - margin - 110, 36, generatedStr, 9, palette.bannerFg, true);
 
 	let activePage = page1;
-	let yCursor = bannerH + 17;
+	let yCursor = bannerH + 18;
 
 	// KPI strip
 	if (sections.includeKpis) {
@@ -687,7 +729,7 @@ export function buildPdfReport(
 			activePage.text(kx + 7, yCursor + 13, truncateToWidth(item.label, kpiW - 14, 6.8), 6.8, "#64748b");
 			activePage.text(kx + 7, yCursor + 30, item.value, 13, item.accent ?? "#0f172a", true);
 		});
-		yCursor += kpiH + 22;
+		yCursor += kpiH + SECTION_GAP;
 	}
 
 	// Multi-page vector Gantt section covering every scheduled bar
@@ -712,7 +754,7 @@ export function buildPdfReport(
 			},
 		);
 		activePage = placedGantt.page;
-		yCursor = placedGantt.y + 22;
+		yCursor = placedGantt.y;
 	}
 
 	// Schedule Health & Risks section
@@ -726,21 +768,21 @@ export function buildPdfReport(
 		riskLines.push(`${t(locale, "insightsOverloadTitle")}: ${insights.overloadedOwners.length}`);
 
 		const boxH = 42;
-		const placed = ensureSpace(activePage, yCursor, boxH + 18);
+		const placed = ensureSpace(activePage, yCursor, 18 + boxH);
 		activePage = placed.page;
 		yCursor = placed.y;
 
-		activePage.text(margin, yCursor - 5, t(locale, "sectionRisksHeading"), 10.5, "#0f172a", true);
-		activePage.fillRect(margin, yCursor, contentW, boxH, palette.zebra);
-		activePage.strokeRect(margin, yCursor, contentW, boxH, "#cbd5e1", 0.5);
+		const boxTop = drawSectionHeading(activePage, margin, yCursor, t(locale, "sectionRisksHeading"), 10.5);
+		activePage.fillRect(margin, boxTop, contentW, boxH, palette.zebra);
+		activePage.strokeRect(margin, boxTop, contentW, boxH, "#cbd5e1", 0.5);
 
 		const colW = contentW / 3;
 		riskLines.forEach((line, idx) => {
 			const col = idx % 3;
 			const row = Math.floor(idx / 3);
-			activePage.text(margin + 10 + col * colW, yCursor + 15 + row * 16, truncateToWidth(line, colW - 18, 8), 8, "#0f172a");
+			activePage.text(margin + 10 + col * colW, boxTop + 15 + row * 16, truncateToWidth(line, colW - 18, 8), 8, "#0f172a");
 		});
-		yCursor += boxH + 14;
+		yCursor = boxTop + boxH + 12;
 
 		const detailItems: string[] = [];
 		for (const item of insights.overdueItems) {
@@ -764,33 +806,32 @@ export function buildPdfReport(
 		}
 		const shownDetails = detailItems.slice(0, 8);
 		if (shownDetails.length > 0) {
-			const headingPlaced = ensureSpace(activePage, yCursor, 26);
+			const headingPlaced = ensureSpace(activePage, yCursor, 28);
 			activePage = headingPlaced.page;
 			yCursor = headingPlaced.y;
-			activePage.text(margin, yCursor + 2, t(locale, "reportRiskDetailsHeading"), 8.5, "#0f172a", true);
-			yCursor += 10;
+			yCursor = drawSectionHeading(activePage, margin, yCursor, t(locale, "reportRiskDetailsHeading"), 8.5);
 			for (const line of shownDetails) {
 				const rowPlaced = ensureSpace(activePage, yCursor, 13);
 				activePage = rowPlaced.page;
 				yCursor = rowPlaced.y;
-				activePage.text(margin + 6, yCursor + 8, truncateToWidth(`- ${line}`, contentW - 12, 7.6), 7.6, "#334155");
-				yCursor += 12;
+				activePage.text(margin + 6, yCursor + 9, truncateToWidth(`- ${line}`, contentW - 12, 7.6), 7.6, "#334155");
+				yCursor += 13;
 			}
-			yCursor += 8;
+			yCursor += SECTION_GAP - 4;
 		} else {
-			yCursor += 8;
+			yCursor += SECTION_GAP - 12;
 		}
 	}
 
 	// Team Workload section
 	if (sections.includeWorkload && insights.workload.owners.length > 0) {
 		const isUnlimited = insights.workload.capacityThreshold === 0;
-		const needed = tableHeaderHeight + Math.min(4, insights.workload.owners.length) * rowHeight + 18;
+		const needed = 18 + tableHeaderHeight + Math.min(3, insights.workload.owners.length) * rowHeight;
 		const placed = ensureSpace(activePage, yCursor, needed);
 		activePage = placed.page;
 		yCursor = placed.y;
 
-		activePage.text(margin, yCursor - 5, t(locale, "tabWorkload"), 10.5, "#0f172a", true);
+		yCursor = drawSectionHeading(activePage, margin, yCursor, t(locale, "tabWorkload"), 10.5);
 		const wlCols = [
 			{ id: "owner", label: t(locale, "createOwnerLabel") },
 			{ id: "total", label: t(locale, "kpiTotal") },
@@ -842,30 +883,39 @@ export function buildPdfReport(
 			});
 			yCursor += rowHeight;
 		});
-		yCursor += 20;
+		yCursor += SECTION_GAP;
 	}
 
-	// Item details table across multiple pages
+	// Item details table across multiple pages with content-aware widths and clean wikilinks
 	if (sections.includeTable) {
 		const rawCols =
 			options.selectedColumnIds && options.selectedColumnIds.length > 0
 				? dataset.columns.filter((c) => options.selectedColumnIds?.includes(c.id))
 				: dataset.columns;
 		const columns = rawCols.length > 0 ? rawCols : [{ id: "file.name", label: t(locale, "reportColItem") }];
-		const colWeightSum = columns.reduce(
-			(acc, col, idx) => acc + (idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10))),
-			0,
-		);
-		const colWidths = columns.map((col, idx) => {
-			const weight = idx === 0 ? 1.8 : Math.min(1.5, Math.max(0.8, col.label.length / 10));
-			return (weight / colWeightSum) * contentW;
+		const rawWeights = columns.map((col, idx) => {
+			let maxLen = col.label.length + 2;
+			for (const row of dataset.rows) {
+				const len = formatReportCellText(row.values[col.id] ?? "").length;
+				if (len > maxLen) {
+					maxLen = len;
+				}
+			}
+			return idx === 0
+				? Math.max(14, Math.min(36, maxLen))
+				: Math.max(7, Math.min(30, maxLen));
 		});
+		const weightSum = rawWeights.reduce((acc, w) => acc + w, 0) || 1;
+		const minColW = Math.min(42, contentW / columns.length);
+		const floored = rawWeights.map((w) => Math.max(minColW, (w / weightSum) * contentW));
+		const flooredSum = floored.reduce((acc, w) => acc + w, 0) || 1;
+		const colWidths = floored.map((w) => (w / flooredSum) * contentW);
 
-		const placed = ensureSpace(activePage, yCursor, tableHeaderHeight + rowHeight + 16);
+		const placed = ensureSpace(activePage, yCursor, 18 + tableHeaderHeight + rowHeight);
 		activePage = placed.page;
 		yCursor = placed.y;
 
-		activePage.text(margin, yCursor - 5, t(locale, "reportDetailsHeading"), 11, "#0f172a", true);
+		yCursor = drawSectionHeading(activePage, margin, yCursor, t(locale, "reportDetailsHeading"), 11);
 		drawTableHeader(activePage, palette, columns, colWidths, margin, yCursor, contentW, tableHeaderHeight);
 		yCursor += tableHeaderHeight;
 
@@ -885,7 +935,7 @@ export function buildPdfReport(
 			let cx = margin;
 			columns.forEach((col, ci) => {
 				const w = colWidths[ci] ?? 60;
-				const cellText = row.values[col.id] ?? "";
+				const cellText = formatReportCellText(row.values[col.id] ?? "");
 				activePage.text(cx + 5, yCursor + 11, truncateToWidth(cellText, w - 10, 7.3), 7.3, "#0f172a");
 				cx += w;
 			});

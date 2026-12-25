@@ -20,6 +20,17 @@ function escapeHtml(input: string): string {
 		.replace(/'/g, "&#39;");
 }
 
+function formatHtmlCellText(raw: string): string {
+	return raw.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_match, target: string, alias?: string) => {
+		if (alias && alias.trim()) {
+			return alias.trim();
+		}
+		const trimmed = target.trim();
+		const slashIdx = trimmed.lastIndexOf("/");
+		return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+	});
+}
+
 function getThemeCss(theme: ReportTheme, accentOverride?: string): string {
 	const accent = normalizeHexColor(accentOverride, theme === "editorial" ? "#8b5a2b" : "#4f46e5");
 	if (theme === "minimal") {
@@ -236,7 +247,9 @@ export function buildHtmlReport(
 	const headerCells = columns.map((col) => `<th>${escapeHtml(col.label)}</th>`).join("");
 	const bodyRows = dataset.rows
 		.map((row) => {
-			const cells = columns.map((col) => `<td>${escapeHtml(row.values[col.id] ?? "")}</td>`).join("");
+			const cells = columns
+				.map((col) => `<td>${escapeHtml(formatHtmlCellText(row.values[col.id] ?? ""))}</td>`)
+				.join("");
 			return `<tr>${cells}</tr>`;
 		})
 		.join("\n");

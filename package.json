@@ -1,6 +1,6 @@
 {
   "name": "bases-folio",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Drag-and-resize Gantt timelines, synced Kanban board, dependencies, critical path, baseline variance, bulk shift, workload heatmap, Calendar (.ics), PDF, Excel (.xlsx), HTML, SVG, PNG, and CSV reports for Obsidian Bases.",
   "main": "main.js",
   "type": "module",

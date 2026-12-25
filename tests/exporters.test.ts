@@ -324,3 +324,81 @@ describe("Calendar (.ics) RFC 5545 exporter", () => {
 	});
 });
 
+describe("v2.2.0 paginated PDF Gantt, actionable risks, and Unlimited workload exports", () => {
+	it("paginates a 30-task vector PDF Gantt across multiple pages without dropping the last task", () => {
+		const ds = makeDataset(30);
+		const bytes = buildPdfReport(
+			ds,
+			makeOptions({
+				format: "pdf",
+				pageSize: "a4",
+				orientation: "landscape",
+				sections: {
+					includeKpis: true,
+					includeGantt: true,
+					includeRisks: false,
+					includeWorkload: false,
+					includeTable: false,
+				},
+			}),
+		);
+		const text = latin1.decode(bytes);
+		const countMatch = /\/Count (\d+)/.exec(text);
+		expect(Number.parseInt(countMatch?.[1] ?? "0", 10)).toBeGreaterThanOrEqual(2);
+		expect(text).toContain("Dise\\361o");
+		expect(text).toContain("Tarea n\\372mero 30");
+
+		const startXrefMatch = /startxref\n(\d+)\n%%EOF/.exec(text);
+		const startXref = Number.parseInt(startXrefMatch?.[1] ?? "-1", 10);
+		expect(latin1.decode(bytes.subarray(startXref, startXref + 4))).toBe("xref");
+	});
+
+	it("renders concrete risk details and Unlimited status across PDF, HTML, and Excel when capacityThreshold is 0", () => {
+		const ds = makeDataset(2);
+		ds.rows[0]!.fileName = "Critical Alpha";
+		ds.rows[0]!.status = "In progress";
+		ds.rows[0]!.progress = 20;
+		ds.rows[0]!.startDate = toUtcDate(2026, 10, 1);
+		ds.rows[0]!.endDate = toUtcDate(2026, 10, 10);
+		ds.rows[1]!.fileName = "Blocked Beta";
+		ds.rows[1]!.status = "Planned";
+		ds.rows[1]!.progress = 0;
+		ds.rows[1]!.startDate = toUtcDate(2026, 10, 5);
+		ds.rows[1]!.endDate = toUtcDate(2026, 10, 15);
+		ds.rows[1]!.dependsOn = ["Critical Alpha"];
+
+		const esOpts = makeOptions({
+			locale: "es",
+			workloadCapacityThreshold: 0,
+			today: toUtcDate(2026, 11, 23)!,
+			sections: {
+				includeKpis: true,
+				includeGantt: false,
+				includeRisks: true,
+				includeWorkload: true,
+				includeTable: false,
+			},
+		});
+
+		const pdfText = latin1.decode(buildPdfReport(ds, { ...esOpts, format: "pdf" }));
+		expect(pdfText).toContain("Elementos prioritarios a revisar");
+		expect(pdfText).toContain("Critical Alpha -> Blocked Beta");
+		expect(pdfText).toContain("Sin l\\355mite");
+
+		const html = buildHtmlReport(ds, { ...esOpts, format: "html" });
+		expect(html).toContain("Elementos prioritarios a revisar");
+		expect(html).toContain("Critical Alpha → Blocked Beta");
+		expect(html).toContain("<td>Sin límite</td>");
+
+		const xlsxEntries = parseStoredZip(buildXlsxReport(ds, { ...esOpts, format: "xlsx" }));
+		const sheet3 = decoder.decode(xlsxEntries.get("xl/worksheets/sheet3.xml"));
+		expect(sheet3).toContain("Sin límite");
+		expect(sheet3).not.toContain("Sobrecargado");
+
+		const enXlsxEntries = parseStoredZip(buildXlsxReport(ds, { ...esOpts, locale: "en", format: "xlsx" }));
+		const enSheet3 = decoder.decode(enXlsxEntries.get("xl/worksheets/sheet3.xml"));
+		expect(enSheet3).toContain("Unlimited");
+	});
+});
+
+

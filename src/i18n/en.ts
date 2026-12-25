@@ -279,7 +279,7 @@ export const enMessages = {
 	proModalBody: "Turn Obsidian Bases into a complete project planning and executive client reporting suite. One-time payment, zero subscriptions, zero cloud calls.",
 	proFeaturePlanning: "Dependencies with conflict arrows, Critical Path (CPM), 1-click Cascade rescheduling, and Baseline plan-vs-actual variance.",
 	proFeatureWorkload: "Workload capacity heatmap by assignee and Schedule Health & Risk Audit tab with 0–100 score.",
-	proFeaturePdf: "Vector PDF reports with your vault logo, accent color, embedded Gantt, risks, workload, and repeating multi-page headers.",
+	proFeaturePdf: "Multi-page vector PDF reports with your vault logo, accent color, paginated Gantt across every task, actionable risk breakdown, workload, and repeating headers.",
 	proFeatureXlsx: "3-sheet styled Excel (.xlsx) workbooks with live COUNTA/COUNTIF/AVERAGE/SUM formulas and Workload tab.",
 	proFeatureHtml: "Executive HTML reports (3 themes), standalone SVG timelines, crisp 2x PNG charts, and Day/Quarter/Year zoom.",
 	proModalPriceNote: "One-time payment via Patreon Shop. Verified 100% offline with ECDSA P-256 cryptography.",
@@ -414,6 +414,15 @@ export const enMessages = {
 	guideItemBoard: "Board: drag task cards across Planned, In progress, Blocked, and Done columns (or use the quick-move dropdown on mobile). Progress syncs automatically.",
 	guideItemBulkShift: "Shift (Pro): move all, unfinished, or planned tasks forward/backward by exact days or 1-click presets while preserving durations and Undo.",
 	guideItemIcs: "Calendar (.ics, Pro): export RFC 5545 all-day events with stable UIDs for Apple Calendar, Google Calendar, Outlook, or Thunderbird — 100% offline.",
+
+	// v2.2: Paginated PDF Gantt, actionable risks, filtered exports & real live Studio preview
+	workloadStatusUnlimited: "Unlimited",
+	exportFilteredOnlyLabel: "Export filtered tasks only ({filtered} of {total})",
+	exportFilteredOnlyDesc: "Quick filters are active in this view. Uncheck to include every task in the base.",
+	studioPreviewMoreTasks: "+{count} more task(s)",
+	studioPreviewIcsReady: "{count} scheduled event(s) ready for Apple, Google, Outlook, or Thunderbird",
+	studioPreviewNoDates: "No dated tasks to chart yet",
+	reportRiskDetailsHeading: "Top items needing attention",
 } as const;
 
 export type MessageKey = keyof typeof enMessages;

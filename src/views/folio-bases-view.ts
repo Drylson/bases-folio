@@ -22,6 +22,7 @@ import {
 	type NormalizedDataset,
 	type NormalizedRow,
 	type ReportExportOptions,
+	type ReportTemplate,
 	type ResolvedLocale,
 	type ViewSubTab,
 	type ZoomScale,
@@ -529,14 +530,15 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		}).open();
 	}
 
-	public openExportModal(presetFormat?: ExportFormat): void {
+	public openExportModal(presetFormat?: ExportFormat, presetTemplate?: ReportTemplate): void {
 		const locale = this.host.getLocale();
-		const dataset = this.buildDatasetSnapshot();
+		const fullDataset = this.buildDatasetSnapshot();
+		const filteredDataset = this.applyQuickFilters(fullDataset);
 		const scale = this.resolveZoomScale();
 		const highlightOverdue = this.resolveHighlightOverdue();
 		const defaults = this.host.getDefaultExportOptions(
-			dataset.title,
-			dataset.baseName,
+			fullDataset.title,
+			fullDataset.baseName,
 			scale,
 			highlightOverdue,
 		);
@@ -548,19 +550,24 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		if (presetFormat) {
 			defaults.format = presetFormat;
 		}
+		if (presetTemplate) {
+			defaults.template = presetTemplate;
+		}
 
 		new ExportReportModal(this.app, {
 			locale,
 			isPro: this.host.isProUnlocked(),
 			initial: defaults,
-			availableColumns: dataset.columns,
+			availableColumns: fullDataset.columns,
+			fullDataset,
+			filteredDataset,
 			onRequirePro: () => this.host.openProModal(),
-			onExport: async (chosenOptions) => {
+			onExport: async (chosenOptions, chosenDataset) => {
 				try {
 					const created = await exportReportToVault(
 						this.app,
 						this.host.getExportFolder(),
-						dataset,
+						chosenDataset,
 						chosenOptions,
 					);
 					const noticeEl = createFragment();
@@ -1154,6 +1161,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		});
 		shiftBtn.addEventListener("click", () => this.handleBulkShift(dataset));
 
+		const studioBtn = rightGroup.createEl("button", {
+			cls: "bf-export-btn",
+			text: t(locale, "toolbarStudio"),
+			attr: { type: "button", title: t(locale, "tipStudio") },
+		});
+		studioBtn.addEventListener("click", () => this.openExportModal());
+
 		const graph = isPro ? resolveDependencyGraph(dataset.rows) : null;
 		const criticalMap = graph ? computeCriticalPath(dataset.rows, graph.edges, graph.cyclicPaths) : null;
 		const highlightOverdue = this.resolveHighlightOverdue();
@@ -1187,8 +1201,10 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				evt.preventDefault();
 				colEl.addClass("is-drop-target");
 			});
-			colEl.addEventListener("dragleave", () => {
-				colEl.removeClass("is-drop-target");
+			colEl.addEventListener("dragleave", (evt) => {
+				if (!colEl.contains(evt.relatedTarget as Node | null)) {
+					colEl.removeClass("is-drop-target");
+				}
 			});
 			colEl.addEventListener("drop", (evt) => {
 				evt.preventDefault();
@@ -1408,6 +1424,12 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		limitSel.addEventListener("change", () => {
 			void this.host.setWorkloadCapacity(Number(limitSel.value));
 		});
+		const wlStudioBtn = limitWrap.createEl("button", {
+			cls: "bf-export-btn",
+			text: t(locale, "toolbarStudio"),
+			attr: { type: "button", title: t(locale, "tipStudio") },
+		});
+		wlStudioBtn.addEventListener("click", () => this.openExportModal("pdf", "full-roadmap"));
 
 		if (summary.owners.length === 0 || summary.buckets.length === 0) {
 			body.createDiv({ cls: "bf-empty-state", text: t(locale, "workloadEmpty") });
@@ -1636,14 +1658,21 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			}
 		}
 
+		const heroActions = hero.createDiv({ cls: "bf-hero-actions" });
 		if (insights.cascadeCount > 0) {
-			const fixBtn = hero.createEl("button", {
+			const fixBtn = heroActions.createEl("button", {
 				cls: "mod-cta",
 				text: `${t(locale, "insightsFixCascade")} (${insights.cascadeCount})`,
 				attr: { type: "button" },
 			});
 			fixBtn.addEventListener("click", () => this.handleCascade(dataset));
 		}
+		const insStudioBtn = heroActions.createEl("button", {
+			cls: "bf-export-btn",
+			text: t(locale, "toolbarStudio"),
+			attr: { type: "button", title: t(locale, "tipStudio") },
+		});
+		insStudioBtn.addEventListener("click", () => this.openExportModal("pdf", "risk-audit"));
 
 		const grid = body.createDiv({ cls: "bf-insights-grid" });
 

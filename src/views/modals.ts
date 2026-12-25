@@ -5,6 +5,7 @@ import {
 	normalizeHexColor,
 	type ColumnDef,
 	type ExportFormat,
+	type NormalizedDataset,
 	type NormalizedRow,
 	type PdfOrientation,
 	type PdfPageSize,
@@ -15,7 +16,9 @@ import {
 	type ResolvedLocale,
 } from "../types";
 import { t } from "../i18n";
-import { addUtcDays, formatIsoDate, normalizeToUtcDay } from "../gantt/date-parser";
+import { addUtcDays, diffUtcDays, formatIsoDate, normalizeToUtcDay } from "../gantt/date-parser";
+import { computeScheduleInsights } from "../gantt/insights";
+import { buildGanttLayout, resolveRowDates } from "../gantt/layout";
 import {
 	canonicalPriorityLabel,
 	canonicalStatusLabel,
@@ -860,7 +863,9 @@ export interface ExportModalConfig {
 	isPro: boolean;
 	initial: ReportExportOptions;
 	availableColumns: ColumnDef[];
-	onExport: (options: ReportExportOptions) => Promise<void>;
+	fullDataset: NormalizedDataset;
+	filteredDataset: NormalizedDataset;
+	onExport: (options: ReportExportOptions, dataset: NormalizedDataset) => Promise<void>;
 	onRequirePro: () => void;
 }
 
@@ -869,10 +874,12 @@ export class ExportReportModal extends Modal {
 	private options: ReportExportOptions;
 	private sections: ReportSectionsConfig;
 	private selectedColumnIds: Set<string>;
+	private useFilteredOnly: boolean;
 	private previewCardEl: HTMLElement | null = null;
 	private previewTitleEl: HTMLElement | null = null;
 	private previewSubEl: HTMLElement | null = null;
 	private previewLogoEl: HTMLElement | null = null;
+	private previewBodyEl: HTMLElement | null = null;
 	private previewMetaEl: HTMLElement | null = null;
 	private previewSectionsEl: HTMLElement | null = null;
 
@@ -888,7 +895,12 @@ export class ExportReportModal extends Modal {
 				? config.initial.selectedColumnIds
 				: config.availableColumns.map((c) => c.id),
 		);
+		this.useFilteredOnly = config.filteredDataset.rows.length < config.fullDataset.rows.length;
 		this.options = { ...config.initial, template: tpl };
+	}
+
+	private getActiveDataset(): NormalizedDataset {
+		return this.useFilteredOnly ? this.config.filteredDataset : this.config.fullDataset;
 	}
 
 	onOpen(): void {
@@ -899,35 +911,154 @@ export class ExportReportModal extends Modal {
 		if (!this.previewCardEl) {
 			return;
 		}
+		const { locale } = this.config;
+		const activeDs = this.getActiveDataset();
+		const isDocFormat = this.options.format === "pdf" || this.options.format === "html";
+		const isIcs = this.options.format === "ics";
 		const accent = normalizeHexColor(this.options.accentColor, "#4f46e5");
 		this.previewCardEl.removeClass("is-theme-slate", "is-theme-minimal", "is-theme-editorial");
 		this.previewCardEl.addClass(`is-theme-${this.options.theme}`);
 		this.previewCardEl.setCssProps({ "--bf-preview-accent": accent });
 
 		if (this.previewTitleEl) {
-			this.previewTitleEl.setText(this.options.title.trim() || t(this.config.locale, "reportTimelineHeading"));
+			this.previewTitleEl.setText(
+				this.options.title.trim() || activeDs.title || t(locale, "reportTimelineHeading"),
+			);
 		}
 		if (this.previewSubEl) {
-			const sub = this.options.subtitle.trim();
+			const sub = isIcs ? "" : this.options.subtitle.trim();
 			this.previewSubEl.setText(sub);
 			this.previewSubEl.toggleClass("bf-hidden", !sub);
 		}
 		if (this.previewLogoEl) {
-			const hasLogo = Boolean((this.options.brandLogoPath ?? "").trim());
-			this.previewLogoEl.toggleClass("bf-hidden", !hasLogo);
+			const logoPath = isDocFormat ? (this.options.brandLogoPath ?? "").trim() : "";
+			const logoName = logoPath
+				? logoPath.split(/[/\\]/).pop() || t(locale, "studioPreviewLogoBadge")
+				: t(locale, "studioPreviewLogoBadge");
+			this.previewLogoEl.setText(logoName);
+			this.previewLogoEl.toggleClass("bf-hidden", !logoPath);
+		}
+		if (this.previewBodyEl) {
+			this.previewBodyEl.empty();
+			if (isIcs) {
+				const scheduled = activeDs.rows
+					.map((row) => ({ row, dates: resolveRowDates(row) }))
+					.filter((item): item is { row: NormalizedRow; dates: { startDate: Date; endDate: Date; isMilestone: boolean } } => item.dates !== null);
+				const icsWrap = this.previewBodyEl.createDiv({ cls: "bf-studio-preview-ics" });
+				icsWrap.createDiv({
+					cls: "bf-studio-preview-ics-summary",
+					text: t(locale, "studioPreviewIcsReady", { count: scheduled.length }),
+				});
+				if (scheduled.length > 0) {
+					const list = icsWrap.createDiv({ cls: "bf-studio-preview-ics-list" });
+					for (const item of scheduled.slice(0, 4)) {
+						const prefix = item.dates.isMilestone ? "◆ " : "";
+						list.createSpan({
+							cls: "bf-studio-preview-ics-chip",
+							text: `${formatIsoDate(item.dates.startDate)} · ${prefix}${item.row.fileName}`,
+						});
+					}
+					if (scheduled.length > 4) {
+						icsWrap.createDiv({
+							cls: "bf-studio-preview-more",
+							text: t(locale, "studioPreviewMoreTasks", { count: scheduled.length - 4 }),
+						});
+					}
+				}
+			} else {
+				const layout = buildGanttLayout(activeDs, {
+					scale: this.options.zoomScale,
+					locale,
+					highlightOverdue: this.options.highlightOverdue,
+					showWeekends: this.options.showWeekends !== false,
+					today: this.options.today,
+				});
+				const insights = computeScheduleInsights(activeDs, {
+					capacityThreshold: this.options.workloadCapacityThreshold ?? 2,
+					locale,
+					today: this.options.today,
+				});
+
+				if (isDocFormat && this.sections.includeKpis) {
+					const kpiRow = this.previewBodyEl.createDiv({ cls: "bf-studio-preview-kpis" });
+					const kpis: Array<{ label: string; value: string; grade?: string }> = [
+						{ label: t(locale, "kpiTotal"), value: String(layout.kpis.totalItems) },
+						{ label: t(locale, "kpiCompleted"), value: String(layout.kpis.completedItems) },
+						{ label: t(locale, "kpiAvgProgress"), value: `${layout.kpis.averageProgress}%` },
+						{
+							label: t(locale, "insightsHealthScore"),
+							value: `${insights.healthScore}/100`,
+							grade: insights.healthGrade,
+						},
+					];
+					for (const k of kpis) {
+						const card = kpiRow.createDiv({
+							cls: `bf-studio-preview-kpi${k.grade ? ` is-${k.grade}` : ""}`,
+						});
+						card.createSpan({ cls: "bf-studio-preview-kpi-label", text: k.label });
+						card.createSpan({ cls: "bf-studio-preview-kpi-val", text: k.value });
+					}
+				}
+
+				if (!isDocFormat || this.sections.includeGantt) {
+					if (layout.bars.length === 0) {
+						this.previewBodyEl.createDiv({
+							cls: "bf-studio-preview-more",
+							text: t(locale, "studioPreviewNoDates"),
+						});
+					} else {
+						const barsWrap = this.previewBodyEl.createDiv({ cls: "bf-studio-preview-bars" });
+						const totalDays = Math.max(1, diffUtcDays(layout.minDate, layout.maxDate) + 1);
+						for (const bar of layout.bars.slice(0, 5)) {
+							const leftPct = Math.max(
+								0,
+								Math.min(92, (diffUtcDays(layout.minDate, bar.startDate) / totalDays) * 100),
+							);
+							const widthPct = Math.max(
+								6,
+								Math.min(100 - leftPct, ((diffUtcDays(bar.startDate, bar.endDate) + 1) / totalDays) * 100),
+							);
+							const row = barsWrap.createDiv({ cls: "bf-studio-preview-row" });
+							row.createSpan({
+								cls: "bf-studio-preview-row-label",
+								text: bar.label,
+								attr: { title: bar.label },
+							});
+							const track = row.createDiv({ cls: "bf-studio-preview-track" });
+							const fill = track.createDiv({ cls: `bf-studio-preview-bar is-${bar.statusTone}` });
+							fill.setCssProps({
+								"--bf-bar-left": `${leftPct.toFixed(1)}%`,
+								"--bf-bar-w": `${widthPct.toFixed(1)}%`,
+							});
+						}
+						if (layout.bars.length > 5) {
+							this.previewBodyEl.createDiv({
+								cls: "bf-studio-preview-more",
+								text: t(locale, "studioPreviewMoreTasks", { count: layout.bars.length - 5 }),
+							});
+						}
+					}
+				}
+			}
 		}
 		if (this.previewMetaEl) {
-			const footerText = this.options.footer.trim() || t(this.config.locale, "reportFooterDefault");
+			const footerText = isIcs
+				? "RFC 5545 · .ics"
+				: this.options.footer.trim() || t(locale, "reportFooterDefault");
 			this.previewMetaEl.setText(footerText);
 		}
 		if (this.previewSectionsEl) {
-			const activeLabels: string[] = [];
-			if (this.sections.includeKpis) activeLabels.push("KPI");
-			if (this.sections.includeGantt) activeLabels.push("Gantt");
-			if (this.sections.includeRisks) activeLabels.push(t(this.config.locale, "tabInsights"));
-			if (this.sections.includeWorkload) activeLabels.push(t(this.config.locale, "tabWorkload"));
-			if (this.sections.includeTable) activeLabels.push(t(this.config.locale, "reportColItem"));
-			this.previewSectionsEl.setText(activeLabels.join(" · "));
+			if (isIcs) {
+				this.previewSectionsEl.setText(t(locale, "reportColItem"));
+			} else {
+				const activeLabels: string[] = [];
+				if (this.sections.includeKpis) activeLabels.push("KPI");
+				if (this.sections.includeGantt) activeLabels.push("Gantt");
+				if (this.sections.includeRisks) activeLabels.push(t(locale, "tabInsights"));
+				if (this.sections.includeWorkload) activeLabels.push(t(locale, "tabWorkload"));
+				if (this.sections.includeTable) activeLabels.push(t(locale, "reportColItem"));
+				this.previewSectionsEl.setText(activeLabels.join(" · "));
+			}
 		}
 	}
 
@@ -942,6 +1073,7 @@ export class ExportReportModal extends Modal {
 		this.previewTitleEl = null;
 		this.previewSubEl = null;
 		this.previewLogoEl = null;
+		this.previewBodyEl = null;
 		this.previewMetaEl = null;
 		this.previewSectionsEl = null;
 
@@ -964,6 +1096,24 @@ export class ExportReportModal extends Modal {
 					});
 			});
 
+		const hasActiveFilter = this.config.filteredDataset.rows.length < this.config.fullDataset.rows.length;
+		if (hasActiveFilter) {
+			new Setting(contentEl)
+				.setName(
+					t(locale, "exportFilteredOnlyLabel", {
+						filtered: this.config.filteredDataset.rows.length,
+						total: this.config.fullDataset.rows.length,
+					}),
+				)
+				.setDesc(t(locale, "exportFilteredOnlyDesc"))
+				.addToggle((toggle) => {
+					toggle.setValue(this.useFilteredOnly).onChange((val) => {
+						this.useFilteredOnly = val;
+						this.refreshPreview();
+					});
+				});
+		}
+
 		const isDocFormat = this.options.format === "pdf" || this.options.format === "html";
 		const isVisualFormat = isDocFormat || this.options.format === "svg" || this.options.format === "png";
 		const isTableFormat =
@@ -972,7 +1122,7 @@ export class ExportReportModal extends Modal {
 			this.options.format === "xlsx" ||
 			isDocFormat;
 
-		if (isVisualFormat) {
+		if (isVisualFormat || this.options.format === "ics") {
 			contentEl.createDiv({ cls: "bf-studio-label", text: t(locale, "studioPreviewLabel") });
 			const preview = contentEl.createDiv({ cls: `bf-studio-preview is-theme-${this.options.theme}` });
 			const head = preview.createDiv({ cls: "bf-studio-preview-head" });
@@ -983,17 +1133,7 @@ export class ExportReportModal extends Modal {
 				cls: "bf-studio-preview-logo bf-hidden",
 				text: t(locale, "studioPreviewLogoBadge"),
 			});
-			const body = preview.createDiv({ cls: "bf-studio-preview-body" });
-			if (isDocFormat) {
-				const kpiRow = body.createDiv({ cls: "bf-studio-preview-kpis" });
-				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
-				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
-				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
-			}
-			const bars = body.createDiv({ cls: "bf-studio-preview-bars" });
-			bars.createDiv({ cls: "bf-studio-preview-bar is-b1" });
-			bars.createDiv({ cls: "bf-studio-preview-bar is-b2" });
-			bars.createDiv({ cls: "bf-studio-preview-bar is-b3" });
+			this.previewBodyEl = preview.createDiv({ cls: "bf-studio-preview-body" });
 			const foot = preview.createDiv({ cls: "bf-studio-preview-foot" });
 			this.previewSectionsEl = foot.createSpan({ cls: "bf-studio-preview-sections" });
 			this.previewMetaEl = foot.createSpan({ cls: "bf-studio-preview-meta" });
@@ -1207,8 +1347,9 @@ export class ExportReportModal extends Modal {
 					sections: { ...this.sections },
 					selectedColumnIds: Array.from(this.selectedColumnIds),
 				};
+			const chosenDataset = this.getActiveDataset();
 			this.close();
-			void this.config.onExport(finalOptions);
+			void this.config.onExport(finalOptions, chosenDataset);
 		});
 	}
 

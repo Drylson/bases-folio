@@ -281,7 +281,7 @@ export const esMessages: MessageDictionary = {
 	proModalBody: "Convierte Obsidian Bases en una suite completa de planificación profesional e informes ejecutivos. Pago único, sin suscripciones y sin nube.",
 	proFeaturePlanning: "Dependencias con flechas de conflicto, Ruta Crítica (CPM), Reprogramación en cascada y Línea base (plan vs. realidad).",
 	proFeatureWorkload: "Mapa de calor de carga por persona y pestaña de Salud y Riesgos con puntuación 0–100.",
-	proFeaturePdf: "Informes PDF vectoriales con tu logo local, color de acento, Gantt, riesgos, carga y encabezados repetidos.",
+	proFeaturePdf: "Informes PDF vectoriales multipágina con tu logo local, color de acento, Gantt paginado con todas las tareas, desglose accionable de riesgos, carga y encabezados repetidos.",
 	proFeatureXlsx: "Libros Excel (.xlsx) de 3 hojas con fórmulas reales COUNTA/COUNTIF/AVERAGE/SUM y hoja de carga.",
 	proFeatureHtml: "Informes ejecutivos HTML (3 temas), SVG independiente, PNG 2x y zoom Día, Trimestre y Año.",
 	proModalPriceNote: "Pago único mediante Patreon Shop. Verificado 100% sin conexión con criptografía ECDSA P-256.",
@@ -416,4 +416,13 @@ export const esMessages: MessageDictionary = {
 	guideItemBoard: "Tablero: arrastra tarjetas entre Planificado, En curso, Bloqueado y Completado (o usa el selector rápido en móvil). El progreso se sincroniza solo.",
 	guideItemBulkShift: "Desplazar (Pro): mueve todas las tareas, solo pendientes o solo planificadas por días exactos o botones rápidos conservando duración y Deshacer.",
 	guideItemIcs: "Calendario (.ics, Pro): exporta eventos RFC 5545 con UID estable para Apple Calendar, Google Calendar, Outlook o Thunderbird, 100% sin conexión.",
+
+	// v2.2: PDF Gantt paginado, riesgos accionables, exportación filtrada y vista previa real en Estudio
+	workloadStatusUnlimited: "Sin límite",
+	exportFilteredOnlyLabel: "Exportar solo tareas filtradas ({filtered} de {total})",
+	exportFilteredOnlyDesc: "Hay filtros rápidos activos en esta vista. Desmarca para incluir todas las tareas de la base.",
+	studioPreviewMoreTasks: "+{count} tarea(s) más",
+	studioPreviewIcsReady: "{count} evento(s) con fecha listos para Apple, Google, Outlook o Thunderbird",
+	studioPreviewNoDates: "Aún no hay tareas con fecha para graficar",
+	reportRiskDetailsHeading: "Elementos prioritarios a revisar",
 };

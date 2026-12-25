@@ -691,6 +691,8 @@ export function renderInteractiveGantt(
 		trackEl: SVGElement,
 		fillEl: SVGElement | null,
 		metaEl: SVGElement | null,
+		leftHandle: SVGElement | null = null,
+		rightHandle: SVGElement | null = null,
 	) => {
 		if (evt.button !== 0 && evt.pointerType === "mouse") {
 			return;
@@ -701,6 +703,9 @@ export function renderInteractiveGantt(
 		const startClientX = evt.clientX;
 		const origX = bar.x - xOffset;
 		const origWidth = bar.width;
+		const origFillWidth = fillEl ? fillEl.getAttribute("width") : null;
+		const origMetaX = metaEl ? metaEl.getAttribute("x") : null;
+		const origDiamondPoints = bar.isMilestone ? trackEl.getAttribute("points") : null;
 		const origStart = bar.startDate;
 		const origEnd = bar.endDate;
 		const origDurationDays = Math.max(1, diffUtcDays(origStart, origEnd) + 1);
@@ -710,6 +715,32 @@ export function renderInteractiveGantt(
 		let previewEnd = origEnd;
 
 		const deadzone = evt.pointerType === "touch" ? 10 : 5;
+
+		const restoreOriginalGeometry = () => {
+			if (bar.isMilestone) {
+				if (origDiamondPoints !== null) {
+					trackEl.setAttribute("points", origDiamondPoints);
+				}
+			} else {
+				trackEl.setAttribute("x", String(origX));
+				trackEl.setAttribute("width", String(origWidth));
+				if (fillEl) {
+					fillEl.setAttribute("x", String(origX));
+					if (origFillWidth !== null) {
+						fillEl.setAttribute("width", origFillWidth);
+					}
+				}
+				if (metaEl && origMetaX !== null) {
+					metaEl.setAttribute("x", origMetaX);
+				}
+				if (leftHandle) {
+					leftHandle.setAttribute("x", String(origX - 2));
+				}
+				if (rightHandle) {
+					rightHandle.setAttribute("x", String(origX + origWidth - 6));
+				}
+			}
+		};
 
 		const positionTooltip = (clientX: number, clientY: number) => {
 			const shellRect = shell.getBoundingClientRect();
@@ -763,6 +794,12 @@ export function renderInteractiveGantt(
 				if (metaEl) {
 					metaEl.setAttribute("x", String(nextX + nextWidth + 6));
 				}
+				if (leftHandle) {
+					leftHandle.setAttribute("x", String(nextX - 2));
+				}
+				if (rightHandle) {
+					rightHandle.setAttribute("x", String(nextX + nextWidth - 6));
+				}
 			}
 
 			dragTooltip.setText(
@@ -787,20 +824,26 @@ export function renderInteractiveGantt(
 			}
 		};
 
-		const finish = (upEvt: PointerEvent) => {
+		const detachListeners = () => {
 			doc.removeEventListener("pointermove", onMove);
 			doc.removeEventListener("pointerup", finish);
-			doc.removeEventListener("pointercancel", finish);
+			doc.removeEventListener("pointercancel", cancelDrag);
 			activeCleanup = null;
 			dragTooltip.addClass("bf-hidden");
 			shell.removeClass("is-dragging");
+		};
+
+		const cancelDrag = () => {
+			detachListeners();
+			restoreOriginalGeometry();
+		};
+
+		const finish = (upEvt: PointerEvent) => {
+			detachListeners();
 
 			if (!movedBeyondDeadzone) {
 				// Restore position & treat as normal click to open note
-				if (!bar.isMilestone) {
-					trackEl.setAttribute("x", String(origX));
-					trackEl.setAttribute("width", String(origWidth));
-				}
+				restoreOriginalGeometry();
 				callbacks.onOpenFile(bar, upEvt);
 				return;
 			}
@@ -817,13 +860,10 @@ export function renderInteractiveGantt(
 
 		doc.addEventListener("pointermove", onMove);
 		doc.addEventListener("pointerup", finish);
-		doc.addEventListener("pointercancel", finish);
+		doc.addEventListener("pointercancel", cancelDrag);
 		activeCleanup = () => {
-			doc.removeEventListener("pointermove", onMove);
-			doc.removeEventListener("pointerup", finish);
-			doc.removeEventListener("pointercancel", finish);
-			dragTooltip.addClass("bf-hidden");
-			shell.removeClass("is-dragging");
+			detachListeners();
+			restoreOriginalGeometry();
 		};
 	};
 
@@ -868,7 +908,7 @@ export function renderInteractiveGantt(
 			});
 			rowGroup.appendChild(diamond);
 			diamond.addEventListener("pointerdown", (evt) => {
-				startDrag(bar, "move", evt, diamond, null, null);
+				startDrag(bar, "move", evt, diamond, null, null, null, null);
 			});
 		} else {
 			const trackEl = createSvgEl(doc, "rect", {
@@ -927,13 +967,13 @@ export function renderInteractiveGantt(
 			rowGroup.appendChild(rightHandle);
 
 			trackEl.addEventListener("pointerdown", (evt) => {
-				startDrag(bar, "move", evt, trackEl, fillEl, metaEl);
+				startDrag(bar, "move", evt, trackEl, fillEl, metaEl, leftHandle, rightHandle);
 			});
 			leftHandle.addEventListener("pointerdown", (evt) => {
-				startDrag(bar, "resize-start", evt, trackEl, fillEl, metaEl);
+				startDrag(bar, "resize-start", evt, trackEl, fillEl, metaEl, leftHandle, rightHandle);
 			});
 			rightHandle.addEventListener("pointerdown", (evt) => {
-				startDrag(bar, "resize-end", evt, trackEl, fillEl, metaEl);
+				startDrag(bar, "resize-end", evt, trackEl, fillEl, metaEl, leftHandle, rightHandle);
 			});
 		}
 

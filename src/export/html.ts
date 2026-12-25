@@ -125,6 +125,51 @@ export function buildHtmlReport(
 </section>`
 			: "";
 
+	const riskDetails: Array<{ cls: string; tag: string; text: string }> = [];
+	for (const item of insights.overdueItems) {
+		riskDetails.push({ cls: "is-overdue", tag: t(locale, "kpiOverdue"), text: `${item.fileName} (${item.detail})` });
+	}
+	for (const edge of insights.conflictEdges) {
+		riskDetails.push({
+			cls: "is-conflict",
+			tag: t(locale, "legendConflict"),
+			text: `${edge.fromName} → ${edge.toName} (${edge.overlapDays}${t(locale, "daysSuffix")})`,
+		});
+	}
+	for (const cyc of insights.cycles) {
+		riskDetails.push({
+			cls: "is-conflict",
+			tag: t(locale, "insightsCyclesTitle"),
+			text: cyc.join(" → "),
+		});
+	}
+	for (const item of insights.slippedItems) {
+		riskDetails.push({
+			cls: "is-slip",
+			tag: t(locale, "insightsSlippageTitle"),
+			text: `${item.fileName} (+${item.varianceDays}${t(locale, "daysSuffix")})`,
+		});
+	}
+	for (const name of insights.overloadedOwners) {
+		riskDetails.push({
+			cls: "is-overload",
+			tag: t(locale, "workloadOverloaded"),
+			text: name,
+		});
+	}
+	const riskDetailsHtml =
+		riskDetails.length > 0
+			? `<h3 class="risk-subheading">${escapeHtml(t(locale, "reportRiskDetailsHeading"))}</h3>
+  <ul class="risk-details">
+    ${riskDetails
+			.slice(0, 10)
+			.map(
+				(d) => `<li><span class="risk-tag ${d.cls}">${escapeHtml(d.tag)}</span><span>${escapeHtml(d.text)}</span></li>`,
+			)
+			.join("\n    ")}
+  </ul>`
+			: "";
+
 	const risksBlock = sections.includeRisks
 		? `<section class="section">
   <h2>${escapeHtml(t(locale, "sectionRisksHeading"))}</h2>
@@ -136,9 +181,11 @@ export function buildHtmlReport(
     <div class="risk-card"><span>${escapeHtml(t(locale, "insightsSlippageTitle"))}</span><strong>${insights.slippedItems.length}</strong></div>
     <div class="risk-card"><span>${escapeHtml(t(locale, "insightsOverloadTitle"))}</span><strong>${insights.overloadedOwners.length}</strong></div>
   </div>
+  ${riskDetailsHtml}
 </section>`
 		: "";
 
+	const isUnlimited = insights.workload.capacityThreshold === 0;
 	const workloadBlock =
 		sections.includeWorkload && insights.workload.owners.length > 0
 			? `<section class="section">
@@ -164,7 +211,13 @@ export function buildHtmlReport(
           <td>${o.completed}</td>
           <td>${o.overdue}</td>
           <td>${o.peakLoad}</td>
-          <td>${escapeHtml(o.overloadedBuckets > 0 ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"))}</td>
+          <td>${escapeHtml(
+							isUnlimited
+								? t(locale, "workloadStatusUnlimited")
+								: o.overloadedBuckets > 0
+									? t(locale, "workloadOverloaded")
+									: t(locale, "workloadBalanced"),
+						)}</td>
         </tr>`,
 					)
 					.join("\n")}
@@ -280,6 +333,30 @@ body {
   align-items: center;
   font-size: 13px;
 }
+.risk-subheading { margin: 14px 0 8px; font-size: 13px; color: var(--muted); }
+.risk-details { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.risk-details li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  background: var(--kpi-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.risk-tag {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.risk-tag.is-overdue, .risk-tag.is-conflict { background: #fee2e2; color: #b91c1c; }
+.risk-tag.is-slip { background: #ffedd5; color: #c2410c; }
+.risk-tag.is-overload { background: #fef3c7; color: #b45309; }
 .gantt-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);

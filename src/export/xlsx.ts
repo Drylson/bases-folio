@@ -391,10 +391,16 @@ function buildWorkloadSheetXml(dataset: NormalizedDataset, options: ReportExport
 			.join("")}</row>`,
 	);
 
+	const isUnlimited = workload.capacityThreshold === 0;
 	workload.owners.forEach((owner, idx) => {
 		const rn = idx + 2;
 		const isOver = owner.overloadedBuckets > 0;
 		const st = isOver ? 4 : idx % 2 === 1 ? 2 : 0;
+		const statusLabel = isUnlimited
+			? t(locale, "workloadStatusUnlimited")
+			: isOver
+				? t(locale, "workloadOverloaded")
+				: t(locale, "workloadBalanced");
 		const vals: CellScalar[] = [
 			owner.owner,
 			owner.total,
@@ -403,7 +409,7 @@ function buildWorkloadSheetXml(dataset: NormalizedDataset, options: ReportExport
 			owner.overdue,
 			owner.peakLoad,
 			owner.overloadedBuckets,
-			isOver ? t(locale, "workloadOverloaded") : t(locale, "workloadBalanced"),
+			statusLabel,
 		];
 		rows.push(
 			`<row r="${rn}">${vals

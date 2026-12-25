@@ -1,7 +1,7 @@
 export interface FrontmatterMutationRecord {
 	filePath: string;
-	before: Record<string, string | undefined>;
-	after: Record<string, string | undefined>;
+	before: Record<string, string | number | undefined>;
+	after: Record<string, string | number | undefined>;
 }
 
 export interface UndoEntry {

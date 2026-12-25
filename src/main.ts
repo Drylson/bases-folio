@@ -66,10 +66,12 @@ export default class BasesFolioPlugin extends Plugin {
 					getExportFolder: () => this.settings.exportFolder,
 					getShowWeekends: () => this.settings.showWeekends,
 					getWorkloadCapacity: () => this.settings.workloadCapacityThreshold,
+					setWorkloadCapacity: (limit) => this.setWorkloadCapacity(limit),
 					getAccentColor: () => this.settings.brandAccentColor,
 					getDefaultExportOptions: (baseTitle, baseName, zoomScale, highlightOverdue) =>
 						this.buildDefaultExportOptions(baseTitle, baseName, zoomScale, highlightOverdue),
 					openProModal: () => this.openProModal(),
+					openLicenseSettings: () => this.openLicenseSettings(),
 					createStarterBase: () => this.runCreateStarterBase(),
 					registerTrackedBaseNotes: (folderPaths, schema, snapshots) =>
 						this.registerTrackedBaseNotes(folderPaths, schema, snapshots),
@@ -427,6 +429,13 @@ export default class BasesFolioPlugin extends Plugin {
 	public async clearLicenseKey(): Promise<void> {
 		this.settings.licenseKey = "";
 		this.verifiedLicense = null;
+		await this.saveSettings();
+		this.refreshActiveViews();
+	}
+
+	public async setWorkloadCapacity(limit: number): Promise<void> {
+		const next = Number.isFinite(limit) ? Math.max(0, Math.min(20, Math.round(limit))) : 2;
+		this.settings.workloadCapacityThreshold = next;
 		await this.saveSettings();
 		this.refreshActiveViews();
 	}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildCsvReport } from "../src/export/csv";
 import { buildHtmlReport } from "../src/export/html";
+import { buildIcsReport, foldIcsLine } from "../src/export/ics";
 import { parseJpegDimensions } from "../src/export/logo-loader";
 import { buildMarkdownReport } from "../src/export/markdown";
 import { buildPdfReport, pdfLiteral } from "../src/export/pdf";
@@ -258,3 +259,68 @@ describe("PDF 1.4 vector exporter", () => {
 		expect(text).toContain("/Count 1");
 	});
 });
+
+describe("Calendar (.ics) RFC 5545 exporter", () => {
+	it("emits valid CRLF VCALENDAR with exclusive DTEND, milestone markers, escaping, deterministic UIDs, and COMPLETED status", () => {
+		const ds = makeDataset(2);
+		ds.rows[0]!.fileName = "Kickoff; Phase, 1 \\ Alpha";
+		ds.rows[0]!.startDate = toUtcDate(2026, 11, 1);
+		ds.rows[0]!.endDate = toUtcDate(2026, 11, 3);
+		ds.rows[0]!.status = "Done";
+		ds.rows[0]!.progress = 100;
+		ds.rows[0]!.isMilestone = false;
+
+		ds.rows[1]!.fileName = "Launch Gate";
+		ds.rows[1]!.startDate = toUtcDate(2026, 11, 10);
+		ds.rows[1]!.endDate = toUtcDate(2026, 11, 10);
+		ds.rows[1]!.status = "Planned";
+		ds.rows[1]!.progress = 0;
+		ds.rows[1]!.isMilestone = true;
+
+		// Add an undated row that must be skipped
+		ds.rows.push({
+			...ds.rows[1]!,
+			filePath: "Tasks/Undated.md",
+			fileName: "Backlog Idea",
+			startDate: null,
+			endDate: null,
+		});
+
+		const opts = makeOptions({ format: "ics" });
+		const ics1 = buildIcsReport(ds, opts);
+		const ics2 = buildIcsReport(ds, opts);
+
+		expect(ics1).toBe(ics2); // Deterministic UIDs & output
+		expect(ics1.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);
+		expect(ics1.endsWith("END:VCALENDAR\r\n")).toBe(true);
+		expect(ics1).not.toMatch(/(?<!\r)\n/); // Strictly CRLF
+		expect(ics1).toContain("DTSTART;VALUE=DATE:20261201\r\n");
+		expect(ics1).toContain("DTEND;VALUE=DATE:20261204\r\n"); // Exclusive +1 day
+		expect(ics1).toContain("SUMMARY:Kickoff\\; Phase\\, 1 \\\\ Alpha\r\n");
+		expect(ics1).toContain("STATUS:COMPLETED\r\n");
+		expect(ics1).toContain("DTSTART;VALUE=DATE:20261210\r\n");
+		expect(ics1).toContain("DTEND;VALUE=DATE:20261211\r\n");
+		expect(ics1).toContain("SUMMARY:◆ Launch Gate\r\n");
+		expect(ics1).toContain("STATUS:CONFIRMED\r\n");
+		expect(ics1).not.toContain("Backlog Idea");
+		expect(ics1.match(/BEGIN:VEVENT/g)?.length).toBe(2);
+
+		const uids = [...ics1.matchAll(/^UID:(.+)$/gm)].map((m) => m[1]);
+		expect(uids.length).toBe(2);
+		expect(uids[0]).not.toBe(uids[1]);
+	});
+
+	it("folds long multi-byte UTF-8 lines to <= 75 octets without splitting characters", () => {
+		const encoder = new TextEncoder();
+		const longLine = `SUMMARY:${"Diseño — revisión rápida 🚀 ".repeat(8)}`;
+		const folded = foldIcsLine(longLine);
+		expect(folded).toContain("\r\n ");
+		expect(folded).not.toContain("\uFFFD");
+		for (const physicalLine of folded.split("\r\n")) {
+			expect(encoder.encode(physicalLine).byteLength).toBeLessThanOrEqual(75);
+		}
+		const unfolded = folded.replace(/\r\n /g, "");
+		expect(unfolded).toBe(longLine);
+	});
+});
+

@@ -44,4 +44,4 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" main.js manifest.json styles.css \
             --title "Bases Folio ${GITHUB_REF_NAME}" \
-            --notes "Release Bases Folio v${GITHUB_REF_NAME}: drag-and-resize Gantt timelines with dependencies, critical path (CPM), baseline variance, multi-assignee team workload heatmaps, health audits, and branded PDF, 3-sheet live-formula Excel (.xlsx), HTML, SVG, 2x PNG, Markdown/Mermaid, and CSV exports on desktop and mobile."
+            --notes "Release Bases Folio v${GITHUB_REF_NAME}: drag-and-resize Gantt timelines, synced Kanban board, dependencies, critical path (CPM), baseline variance, bulk shift, customizable workload capacity heatmaps (including Unlimited), transparent health audits, Calendar (.ics), branded PDF, 3-sheet live-formula Excel (.xlsx), HTML, SVG, 2x PNG, Markdown/Mermaid, and CSV exports on desktop and mobile."

@@ -1,6 +1,13 @@
-import type { ResolvedLocale } from "../types";
+import type { NormalizedRow, ResolvedLocale } from "../types";
 import { t } from "../i18n";
-import { isIsoDateString, parseFlexibleDate } from "./date-parser";
+import {
+	addUtcDays,
+	classifyStatusTone,
+	formatIsoDate,
+	isIsoDateString,
+	normalizeToUtcDay,
+	parseFlexibleDate,
+} from "./date-parser";
 
 export type CanonicalStatusKey = "planned" | "in-progress" | "blocked" | "done";
 export type ScheduleStatusSelection = CanonicalStatusKey | "custom";
@@ -495,4 +502,66 @@ export function parseAssigneesRaw(raw: unknown): string[] {
 
 export function formatAssigneesInput(assignees: string[]): string {
 	return assignees.map((a) => a.trim()).filter(Boolean).join(", ");
+}
+
+export type BulkShiftScope = "all" | "unfinished" | "planned";
+
+export interface BulkShiftStep {
+	filePath: string;
+	fileName: string;
+	oldStart?: string;
+	oldEnd?: string;
+	newStart?: string;
+	newEnd?: string;
+}
+
+/**
+ * Computes a bulk shift plan across scheduled rows while preserving exact durations
+ * and keeping single-date milestones as single-date milestones.
+ */
+export function computeBulkShiftPlan(
+	rows: NormalizedRow[],
+	deltaDays: number,
+	scope: BulkShiftScope,
+	today?: Date,
+): BulkShiftStep[] {
+	if (!Number.isFinite(deltaDays)) {
+		return [];
+	}
+	const rounded = Math.round(deltaDays);
+	if (rounded === 0) {
+		return [];
+	}
+	const delta = Math.max(-365, Math.min(365, rounded));
+	const normToday = normalizeToUtcDay(today ?? new Date());
+	const steps: BulkShiftStep[] = [];
+
+	for (const row of rows) {
+		if (!row.startDate && !row.endDate) {
+			continue;
+		}
+		const refEnd = row.endDate ?? row.startDate;
+		const tone = classifyStatusTone(row.status, row.progress, refEnd, normToday, false);
+		if (scope === "unfinished" && tone === "done") {
+			continue;
+		}
+		if (scope === "planned" && tone !== "planned") {
+			continue;
+		}
+		const step: BulkShiftStep = {
+			filePath: row.filePath,
+			fileName: row.fileName,
+		};
+		if (row.startDate) {
+			step.oldStart = formatIsoDate(row.startDate);
+			step.newStart = formatIsoDate(addUtcDays(row.startDate, delta));
+		}
+		if (row.endDate) {
+			step.oldEnd = formatIsoDate(row.endDate);
+			step.newEnd = formatIsoDate(addUtcDays(row.endDate, delta));
+		}
+		steps.push(step);
+	}
+
+	return steps;
 }

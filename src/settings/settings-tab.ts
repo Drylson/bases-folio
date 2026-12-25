@@ -113,7 +113,7 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 			case "workloadCapacityThreshold": {
 				const parsed = Number(value);
 				settings.workloadCapacityThreshold = Number.isFinite(parsed)
-					? Math.max(1, Math.min(20, Math.round(parsed)))
+					? Math.max(0, Math.min(20, Math.round(parsed)))
 					: 2;
 				await this.plugin.saveSettings();
 				this.plugin.refreshActiveViews();
@@ -236,6 +236,10 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 						"3": "3",
 						"4": "4",
 						"5": "5",
+						"6": "6",
+						"8": "8",
+						"10": "10",
+						"0": t(locale, "workloadCapUnlimited"),
 					},
 				},
 			},
@@ -495,11 +499,15 @@ export class BasesFolioSettingTab extends PluginSettingTab {
 			.setName(t(locale, "settingWorkloadCapName"))
 			.setDesc(t(locale, "settingWorkloadCapDesc"))
 			.addDropdown((dropdown) => {
-				for (const n of ["1", "2", "3", "4", "5"]) {
+				for (const n of ["1", "2", "3", "4", "5", "6", "8", "10"]) {
 					dropdown.addOption(n, n);
 				}
+				dropdown.addOption("0", t(locale, "workloadCapUnlimited"));
 				dropdown.setValue(String(settings.workloadCapacityThreshold)).onChange(async (val) => {
-					settings.workloadCapacityThreshold = Math.max(1, Math.min(20, Number(val) || 2));
+					const parsed = Number(val);
+					settings.workloadCapacityThreshold = Number.isFinite(parsed)
+						? Math.max(0, Math.min(20, Math.round(parsed)))
+						: 2;
 					await this.plugin.saveSettings();
 					this.plugin.refreshActiveViews();
 				});

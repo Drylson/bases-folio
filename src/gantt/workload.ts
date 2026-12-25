@@ -166,7 +166,11 @@ export function computeWorkloadSummary(
 	dataset: NormalizedDataset,
 	options: { capacityThreshold: number; locale: ResolvedLocale; today?: Date },
 ): WorkloadSummary {
-	const threshold = Math.max(1, Math.min(20, Math.round(options.capacityThreshold || 2)));
+	const rawThreshold = options.capacityThreshold;
+	const threshold =
+		rawThreshold === 0
+			? 0
+			: Math.max(1, Math.min(20, Math.round(Number.isFinite(rawThreshold) ? rawThreshold : 2)));
 	const today = normalizeToUtcDay(options.today ?? new Date());
 	const unassignedLabel = t(options.locale, "workloadUnassigned");
 
@@ -267,7 +271,7 @@ export function computeWorkloadSummary(
 			const peakConcurrent = overlapping.length > 0
 				? computePeakConcurrentInBucket(overlapping, bucket.start, bucket.end)
 				: 0;
-			const isOverloaded = peakConcurrent > threshold;
+			const isOverloaded = threshold > 0 && peakConcurrent > threshold;
 			if (peakConcurrent > peakLoad) {
 				peakLoad = peakConcurrent;
 			}

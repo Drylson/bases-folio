@@ -4,6 +4,7 @@ import { buildGanttLayout } from "../gantt/layout";
 import { buildGanttSvgString } from "../gantt/svg-renderer";
 import { buildCsvReport } from "./csv";
 import { buildHtmlReport } from "./html";
+import { buildIcsReport } from "./ics";
 import { loadVaultLogo, renderSvgToPngBytes } from "./logo-loader";
 import { buildMarkdownReport } from "./markdown";
 import { buildPdfReport } from "./pdf";
@@ -34,6 +35,8 @@ export function getExtensionForFormat(format: ExportFormat): string {
 			return "svg";
 		case "png":
 			return "png";
+		case "ics":
+			return "ics";
 	}
 }
 
@@ -136,6 +139,8 @@ export function generateReportArtifact(
 			return buildXlsxReport(dataset, options);
 		case "pdf":
 			return buildPdfReport(dataset, options);
+		case "ics":
+			return buildIcsReport(dataset, options);
 	}
 }
 

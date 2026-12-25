@@ -30,16 +30,21 @@ import { t } from "../i18n";
 import { classifyStatusTone, formatIsoDate, parseFlexibleDate, parseProgress } from "../gantt/date-parser";
 import {
 	computeCascadePlan,
+	computeCriticalPath,
 	parseDependsOnRaw,
 	resolveDependencyGraph,
 } from "../gantt/dependencies";
 import { computeScheduleInsights } from "../gantt/insights";
 import { buildGanttLayout } from "../gantt/layout";
 import {
+	canonicalStatusLabel,
 	detectCanonicalPriority,
+	detectCanonicalStatus,
 	formatAssigneesInput,
 	parseAssigneesRaw,
 	sanitizeNoteFileName,
+	syncProgressForStatusChange,
+	type CanonicalStatusKey,
 } from "../gantt/schedule-validation";
 import type { NoteScheduleSnapshot } from "../gantt/frontmatter-sync";
 import {
@@ -53,6 +58,7 @@ import {
 import { computeWorkloadSummary } from "../gantt/workload";
 import { exportReportToVault } from "../export/vault-writer";
 import {
+	BulkShiftModal,
 	ConfirmActionModal,
 	ConfirmDeleteModal,
 	CreateTaskModal,
@@ -75,9 +81,11 @@ export interface BasesFolioHost {
 	getExportFolder: () => string;
 	getShowWeekends: () => boolean;
 	getWorkloadCapacity: () => number;
+	setWorkloadCapacity: (limit: number) => Promise<void>;
 	getAccentColor: () => string;
 	getDefaultExportOptions: (baseTitle: string, baseName: string, zoomScale: ZoomScale, highlightOverdue: boolean) => ReportExportOptions;
 	openProModal: () => void;
+	openLicenseSettings: () => void;
 	createStarterBase: () => Promise<void>;
 	registerTrackedBaseNotes: (
 		folderPaths: string[],
@@ -802,6 +810,61 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		}).open();
 	}
 
+	private handleBulkShift(dataset: NormalizedDataset): void {
+		const locale = this.host.getLocale();
+		if (!this.host.isProUnlocked()) {
+			this.host.openProModal();
+			return;
+		}
+		const schema = this.getTrackedSchema();
+		new BulkShiftModal(this.app, locale, dataset.rows, async (delta, _scope, steps) => {
+			const mutations: FrontmatterMutationRecord[] = steps.map((step) => {
+				const before: Record<string, string | number | undefined> = {};
+				const after: Record<string, string | number | undefined> = {};
+				if (step.newStart !== undefined) {
+					before[schema.startKey] = step.oldStart;
+					after[schema.startKey] = step.newStart;
+				}
+				if (step.newEnd !== undefined) {
+					before[schema.endKey] = step.oldEnd;
+					after[schema.endKey] = step.newEnd;
+				}
+				return { filePath: step.filePath, before, after };
+			});
+			await this.applyMutations(mutations, "after");
+			const tag = delta > 0 ? `+${delta}` : String(delta);
+			this.undoStack.push({
+				label: `${t(locale, "undoActionBulkShift")} (${tag}d)`,
+				mutations,
+			});
+			new Notice(t(locale, "bulkShiftAppliedNotice", { count: steps.length, days: tag }));
+		}).open();
+	}
+
+	private async handleMoveBoardTask(row: NormalizedRow, targetStatusKey: CanonicalStatusKey): Promise<void> {
+		const locale = this.host.getLocale();
+		const schema = this.getTrackedSchema();
+		const nextProgress = syncProgressForStatusChange(targetStatusKey, row.progress ?? 0);
+		const nextStatus = canonicalStatusLabel(targetStatusKey, locale);
+		const mutation: FrontmatterMutationRecord = {
+			filePath: row.filePath,
+			before: {
+				[schema.statusKey]: row.status || undefined,
+				[schema.progressKey]: row.progress ?? undefined,
+			},
+			after: {
+				[schema.statusKey]: nextStatus,
+				[schema.progressKey]: nextProgress,
+			},
+		};
+		await this.applyMutations([mutation], "after");
+		this.undoStack.push({
+			label: `${t(locale, "undoActionMove")}: ${row.fileName}`,
+			mutations: [mutation],
+		});
+		new Notice(t(locale, "boardMovedNotice", { name: row.fileName, status: nextStatus }));
+	}
+
 	public onDataUpdated(): void {
 		this.render();
 		this.host.onViewDatasetReady?.(this);
@@ -859,6 +922,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const tabs = this.containerEl.createDiv({ cls: "bf-tabs" });
 		const tabDefs: Array<{ id: ViewSubTab; label: string; pro?: boolean; badge?: number }> = [
 			{ id: "timeline", label: t(locale, "tabTimeline") },
+			{ id: "board", label: t(locale, "tabBoard") },
 			{ id: "workload", label: t(locale, "tabWorkload"), pro: !isPro },
 			{ id: "insights", label: t(locale, "tabInsights"), pro: !isPro, badge: isPro && alertCount > 0 ? alertCount : undefined },
 		];
@@ -1014,6 +1078,11 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			return;
 		}
 
+		if (this.activeTab === "board") {
+			this.renderBoardTab(body, dataset, fullDataset, locale, isPro);
+			return;
+		}
+
 		if (this.activeTab === "workload") {
 			this.renderWorkloadTab(body, dataset, fullDataset, locale, isPro);
 			return;
@@ -1031,12 +1100,233 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		const card = parent.createDiv({ cls: "bf-empty-state" });
 		card.createEl("h3", { text: title });
 		card.createEl("p", { text: bodyText });
-		const btn = card.createEl("button", {
+		const actions = card.createDiv({ cls: "bf-modal-actions" });
+		const enterBtn = actions.createEl("button", {
+			text: t(locale, "proEnterKeyButton"),
+			attr: { type: "button" },
+		});
+		enterBtn.addEventListener("click", () => this.host.openLicenseSettings());
+		const btn = actions.createEl("button", {
 			cls: "mod-cta",
 			text: t(locale, "proGetKeyButton"),
 			attr: { type: "button" },
 		});
 		btn.addEventListener("click", () => this.host.openProModal());
+	}
+
+	private renderBoardTab(
+		body: HTMLElement,
+		dataset: NormalizedDataset,
+		fullDataset: NormalizedDataset,
+		locale: ResolvedLocale,
+		isPro: boolean,
+	): void {
+		const toolbar = body.createDiv({ cls: "bf-toolbar" });
+		const leftGroup = toolbar.createDiv({ cls: "bf-zoom-group" });
+		const newTaskBtn = leftGroup.createEl("button", {
+			cls: "bf-new-task-btn mod-cta",
+			text: `+ ${t(locale, "toolbarNewTask")}`,
+			attr: { type: "button" },
+		});
+		newTaskBtn.addEventListener("click", () => this.openCreateTaskModal());
+
+		const rightGroup = toolbar.createDiv({ cls: "bf-planning-group" });
+		const undoBtn = rightGroup.createEl("button", {
+			cls: "bf-tool-btn",
+			text: t(locale, "toolbarUndo"),
+			attr: { type: "button", title: this.undoStack.peekUndoLabel() ?? "" },
+		});
+		undoBtn.disabled = !this.undoStack.canUndo();
+		undoBtn.addEventListener("click", () => void this.handleUndo());
+
+		const redoBtn = rightGroup.createEl("button", {
+			cls: "bf-tool-btn",
+			text: t(locale, "toolbarRedo"),
+			attr: { type: "button", title: this.undoStack.peekRedoLabel() ?? "" },
+		});
+		redoBtn.disabled = !this.undoStack.canRedo();
+		redoBtn.addEventListener("click", () => void this.handleRedo());
+
+		const shiftBtn = rightGroup.createEl("button", {
+			cls: `bf-tool-btn${!isPro ? " is-locked" : ""}`,
+			text: isPro ? t(locale, "toolbarBulkShift") : `${t(locale, "toolbarBulkShift")} (${t(locale, "proBadge")})`,
+			attr: { type: "button", title: t(locale, "tipBulkShift") },
+		});
+		shiftBtn.addEventListener("click", () => this.handleBulkShift(dataset));
+
+		const graph = isPro ? resolveDependencyGraph(dataset.rows) : null;
+		const criticalMap = graph ? computeCriticalPath(dataset.rows, graph.edges, graph.cyclicPaths) : null;
+		const highlightOverdue = this.resolveHighlightOverdue();
+		const today = new Date();
+
+		const columns: Array<{ key: CanonicalStatusKey; label: string }> = [
+			{ key: "planned", label: t(locale, "statusPlanned") },
+			{ key: "in-progress", label: t(locale, "statusInProgress") },
+			{ key: "blocked", label: t(locale, "statusBlocked") },
+			{ key: "done", label: t(locale, "statusDone") },
+		];
+
+		const buckets = new Map<CanonicalStatusKey, NormalizedRow[]>();
+		for (const col of columns) {
+			buckets.set(col.key, []);
+		}
+		for (const row of dataset.rows) {
+			const detected = detectCanonicalStatus(row.status);
+			const pct = row.progress ?? 0;
+			const colKey: CanonicalStatusKey =
+				detected ?? (pct >= 100 ? "done" : pct > 0 ? "in-progress" : "planned");
+			buckets.get(colKey)?.push(row);
+		}
+
+		const grid = body.createDiv({ cls: "bf-board-grid" });
+		for (const col of columns) {
+			const colRows = buckets.get(col.key) ?? [];
+			const colEl = grid.createDiv({ cls: `bf-board-col is-${col.key}` });
+
+			colEl.addEventListener("dragover", (evt) => {
+				evt.preventDefault();
+				colEl.addClass("is-drop-target");
+			});
+			colEl.addEventListener("dragleave", () => {
+				colEl.removeClass("is-drop-target");
+			});
+			colEl.addEventListener("drop", (evt) => {
+				evt.preventDefault();
+				colEl.removeClass("is-drop-target");
+				const filePath = evt.dataTransfer?.getData("text/plain") ?? "";
+				if (!filePath) return;
+				const draggedRow = dataset.rows.find((r) => r.filePath === filePath);
+				if (!draggedRow) return;
+				const currentCol =
+					detectCanonicalStatus(draggedRow.status) ??
+					((draggedRow.progress ?? 0) >= 100 ? "done" : (draggedRow.progress ?? 0) > 0 ? "in-progress" : "planned");
+				if (currentCol !== col.key) {
+					void this.handleMoveBoardTask(draggedRow, col.key);
+				}
+			});
+
+			const head = colEl.createDiv({ cls: "bf-board-col-head" });
+			const titleWrap = head.createSpan({ cls: "bf-board-col-title" });
+			titleWrap.createSpan({ cls: `bf-legend-dot is-${col.key}` });
+			titleWrap.createSpan({ text: col.label });
+			head.createSpan({ cls: "bf-board-col-count", text: String(colRows.length) });
+
+			const cardsWrap = colEl.createDiv({ cls: "bf-board-cards" });
+			if (colRows.length === 0) {
+				cardsWrap.createDiv({ cls: "bf-board-empty", text: t(locale, "boardEmptyColumn") });
+				continue;
+			}
+
+			for (const row of colRows) {
+				const tone = classifyStatusTone(row.status, row.progress, row.endDate, today, highlightOverdue);
+				const isOverdue = highlightOverdue && tone === "overdue";
+				const isCritical = Boolean(criticalMap?.get(row.filePath)?.isCritical);
+				const pct = col.key === "done" ? 100 : Math.max(0, Math.min(100, Math.round(row.progress ?? 0)));
+
+				const card = cardsWrap.createDiv({
+					cls: `bf-board-card${isOverdue ? " is-overdue" : ""}`,
+					attr: { draggable: "true" },
+				});
+				card.addEventListener("dragstart", (evt) => {
+					evt.dataTransfer?.setData("text/plain", row.filePath);
+					if (evt.dataTransfer) {
+						evt.dataTransfer.effectAllowed = "move";
+					}
+				});
+
+				const top = card.createDiv({ cls: "bf-board-card-top" });
+				const link = top.createEl("a", {
+					cls: "bf-board-card-title",
+					text: row.fileName,
+					href: "#",
+					attr: { title: row.fileName },
+				});
+				link.addEventListener("click", (evt) => {
+					evt.preventDefault();
+					void this.app.workspace.openLinkText(row.filePath, "", Keymap.isModEvent(evt));
+				});
+				link.addEventListener("mouseover", (evt) => {
+					this.app.workspace.trigger("hover-link", {
+						event: evt,
+						source: BASES_FOLIO_VIEW_TYPE,
+						hoverParent: this,
+						targetEl: link,
+						linktext: row.filePath,
+					});
+				});
+
+				const editBtn = top.createEl("button", {
+					cls: "bf-gantt-left-edit-btn",
+					text: "⋯",
+					attr: {
+						type: "button",
+						"aria-label": t(locale, "editItemAria", { name: row.fileName }),
+						title: t(locale, "editScheduleButton"),
+					},
+				});
+				editBtn.addEventListener("click", () => this.openEditScheduleModal(row, fullDataset));
+
+				const prioText = (row.priority ?? "").trim();
+				const assignees =
+					row.assignees && row.assignees.length > 0
+						? row.assignees
+						: parseAssigneesRaw(row.owner);
+				if (prioText || assignees.length > 0 || isCritical || isOverdue) {
+					const badges = card.createDiv({ cls: "bf-quick-badges" });
+					if (prioText) {
+						const detectedPrio = detectCanonicalPriority(prioText);
+						const prioTone =
+							detectedPrio === "high" || detectedPrio === "medium" || detectedPrio === "low"
+								? detectedPrio
+								: "custom";
+						const glyph =
+							prioTone === "high"
+								? "▲"
+								: prioTone === "medium"
+									? "▬"
+									: prioTone === "low"
+										? "▼"
+										: "◆";
+						badges.createSpan({ cls: `bf-priority-badge is-${prioTone}`, text: `${glyph} ${prioText}` });
+					}
+					for (const person of assignees) {
+						badges.createSpan({ cls: "bf-owner-badge", text: person });
+					}
+					if (isCritical) {
+						badges.createSpan({ cls: "bf-mini-pill is-critical", text: "CP" });
+					}
+					if (isOverdue) {
+						badges.createSpan({ cls: "bf-mini-pill is-slip", text: t(locale, "statusOverdue") });
+					}
+				}
+
+				const datesText = [formatIsoDate(row.startDate), formatIsoDate(row.endDate)]
+					.filter(Boolean)
+					.join(" → ");
+				const meta = card.createDiv({ cls: "bf-board-card-meta" });
+				meta.createSpan({ text: datesText || "—" });
+				meta.createSpan({ text: `${pct}%` });
+
+				const track = card.createDiv({ cls: "bf-board-progress-track" });
+				const fill = track.createDiv({ cls: `bf-board-progress-fill is-${col.key}` });
+				fill.setCssProps({ "--bf-pct": `${pct}%` });
+
+				const moveSel = card.createEl("select", {
+					cls: "bf-board-move-select",
+					attr: { "aria-label": t(locale, "boardMoveToAria", { name: row.fileName }) },
+				});
+				for (const target of columns) {
+					const opt = moveSel.createEl("option", { value: target.key, text: target.label });
+					if (target.key === col.key) opt.selected = true;
+				}
+				moveSel.addEventListener("change", () => {
+					const nextKey = moveSel.value as CanonicalStatusKey;
+					if (nextKey !== col.key) {
+						void this.handleMoveBoardTask(row, nextKey);
+					}
+				});
+			}
+		}
 	}
 
 	private renderWorkloadTab(
@@ -1046,7 +1336,27 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		locale: ResolvedLocale,
 		isPro: boolean,
 	): void {
+		const summary = computeWorkloadSummary(dataset, {
+			capacityThreshold: this.host.getWorkloadCapacity(),
+			locale,
+		});
+
 		if (!isPro) {
+			const maxPeak = summary.owners.reduce((m, o) => Math.max(m, o.peakLoad), 0);
+			const totalOver = summary.owners.reduce((s, o) => s + o.overloadedBuckets, 0);
+			body.createDiv({
+				cls: "bf-hint-banner",
+				text: t(locale, "previewLiveBannerWorkload"),
+			});
+			const strip = body.createDiv({ cls: "bf-preview-metrics" });
+			const addMetric = (label: string, value: number, alert = false) => {
+				const m = strip.createDiv({ cls: `bf-preview-metric${alert && value > 0 ? " is-alert" : ""}` });
+				m.createDiv({ cls: "bf-kpi-label", text: label });
+				m.createDiv({ cls: "bf-preview-metric-val", text: String(value) });
+			};
+			addMetric(t(locale, "createOwnerLabel"), summary.owners.length);
+			addMetric(t(locale, "workloadPeak"), maxPeak);
+			addMetric(t(locale, "workloadOverloadPeriods"), totalOver, true);
 			this.renderProLockedCard(
 				body,
 				t(locale, "proLockedWorkloadTitle"),
@@ -1056,25 +1366,48 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			return;
 		}
 
-		const summary = computeWorkloadSummary(dataset, {
-			capacityThreshold: this.host.getWorkloadCapacity(),
-			locale,
-		});
+		const isUnlimited = summary.capacityThreshold === 0;
 		body.createDiv({
 			cls: "bf-hint-banner",
-			text: t(locale, "workloadCapacityHint", { limit: summary.capacityThreshold }),
+			text: isUnlimited
+				? t(locale, "workloadCapacityUnlimitedHint")
+				: t(locale, "workloadCapacityHint", { limit: summary.capacityThreshold }),
 		});
 
-		const wlLegend = body.createDiv({ cls: "bf-workload-legend" });
-		for (const item of [
-			{ cls: "is-light", label: t(locale, "workloadLegendLight") },
-			{ cls: "is-full", label: t(locale, "workloadLegendAtLimit") },
-			{ cls: "is-over", label: t(locale, "workloadLegendOver") },
-		]) {
+		const controlsBar = body.createDiv({ cls: "bf-workload-controls" });
+		const wlLegend = controlsBar.createDiv({ cls: "bf-workload-legend" });
+		const legendDefs = isUnlimited
+			? [{ cls: "is-light", label: t(locale, "workloadActive") }]
+			: [
+					{ cls: "is-light", label: t(locale, "workloadLegendLight") },
+					{ cls: "is-full", label: t(locale, "workloadLegendAtLimit") },
+					{ cls: "is-over", label: t(locale, "workloadLegendOver") },
+				];
+		for (const item of legendDefs) {
 			const span = wlLegend.createSpan({ cls: "bf-legend-item" });
 			span.createSpan({ cls: `bf-workload-swatch ${item.cls}` });
 			span.createSpan({ text: item.label });
 		}
+
+		const limitWrap = controlsBar.createDiv({ cls: "bf-workload-limit-wrap" });
+		limitWrap.createSpan({ text: `${t(locale, "workloadLimitLabel")}:` });
+		const limitSel = limitWrap.createEl("select", {
+			cls: "bf-filter-select",
+			attr: { "aria-label": t(locale, "settingWorkloadCapName") },
+		});
+		const limitChoices = [1, 2, 3, 4, 5, 6, 8, 10, 0];
+		const currentLimit = this.host.getWorkloadCapacity();
+		if (!limitChoices.includes(currentLimit)) {
+			limitChoices.unshift(currentLimit);
+		}
+		for (const n of limitChoices) {
+			const label = n === 0 ? t(locale, "workloadCapUnlimited") : String(n);
+			const opt = limitSel.createEl("option", { value: String(n), text: label });
+			if (currentLimit === n) opt.selected = true;
+		}
+		limitSel.addEventListener("change", () => {
+			void this.host.setWorkloadCapacity(Number(limitSel.value));
+		});
 
 		if (summary.owners.length === 0 || summary.buckets.length === 0) {
 			body.createDiv({ cls: "bf-empty-state", text: t(locale, "workloadEmpty") });
@@ -1129,11 +1462,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				const levelCls =
 					cell.peakConcurrent === 0
 						? "is-empty"
-						: cell.isOverloaded
-							? "is-over"
-							: cell.peakConcurrent >= summary.capacityThreshold
-								? "is-full"
-								: "is-light";
+						: isUnlimited
+							? "is-light"
+							: cell.isOverloaded
+								? "is-over"
+								: cell.peakConcurrent >= summary.capacityThreshold
+									? "is-full"
+									: "is-light";
 				const btn = td.createEl("button", {
 					cls: `bf-workload-cell-btn ${levelCls}`,
 					text: cell.peakConcurrent > 0 ? String(cell.peakConcurrent) : "—",
@@ -1213,16 +1548,6 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		locale: ResolvedLocale,
 		isPro: boolean,
 	): void {
-		if (!isPro) {
-			this.renderProLockedCard(
-				body,
-				t(locale, "proLockedInsightsTitle"),
-				t(locale, "proLockedInsightsBody"),
-				locale,
-			);
-			return;
-		}
-
 		const insights = computeScheduleInsights(dataset, {
 			capacityThreshold: this.host.getWorkloadCapacity(),
 			locale,
@@ -1233,6 +1558,45 @@ export class BasesFolioView extends BasesView implements HoverParent {
 				: insights.healthGrade === "warn"
 					? t(locale, "insightsGradeWarn")
 					: t(locale, "insightsGradeRisk");
+
+		if (!isPro) {
+			body.createDiv({
+				cls: "bf-hint-banner",
+				text: t(locale, "previewLiveBannerInsights"),
+			});
+			const hero = body.createDiv({ cls: "bf-insights-hero" });
+			const scoreWrap = hero.createDiv({ cls: "bf-health-score-wrap" });
+			scoreWrap.createDiv({
+				cls: `bf-health-ring is-${insights.healthGrade}`,
+				text: String(insights.healthScore),
+			});
+			const scoreText = scoreWrap.createDiv();
+			scoreText.createEl("strong", { text: `${t(locale, "insightsHealthScore")}: ${gradeLabel}` });
+			scoreText.createDiv({
+				cls: "bf-quick-meta",
+				text: `${t(locale, "insightsDurationLabel")}: ${insights.totalDurationDays}${t(locale, "daysSuffix")} · ${t(locale, "insightsCriticalTitle")}: ${insights.criticalChain.length}`,
+			});
+
+			const strip = body.createDiv({ cls: "bf-preview-metrics" });
+			const addMetric = (label: string, value: number, alert = false) => {
+				const m = strip.createDiv({ cls: `bf-preview-metric${alert && value > 0 ? " is-alert" : ""}` });
+				m.createDiv({ cls: "bf-kpi-label", text: label });
+				m.createDiv({ cls: "bf-preview-metric-val", text: String(value) });
+			};
+			addMetric(t(locale, "kpiOverdue"), insights.overdueItems.length, true);
+			addMetric(t(locale, "legendConflict"), insights.conflictEdges.length, true);
+			addMetric(t(locale, "insightsSlippageTitle"), insights.slippedItems.length, true);
+			addMetric(t(locale, "insightsOverloadTitle"), insights.overloadedOwners.length, true);
+			addMetric(t(locale, "toolbarCriticalPath"), insights.criticalChain.length, false);
+
+			this.renderProLockedCard(
+				body,
+				t(locale, "proLockedInsightsTitle"),
+				t(locale, "proLockedInsightsBody"),
+				locale,
+			);
+			return;
+		}
 
 		const hero = body.createDiv({ cls: "bf-insights-hero" });
 		const scoreWrap = hero.createDiv({ cls: "bf-health-score-wrap" });
@@ -1557,6 +1921,13 @@ export class BasesFolioView extends BasesView implements HoverParent {
 		});
 		saveBaseBtn.addEventListener("click", () => this.handleSaveBaseline(dataset));
 
+		const shiftBtn = planningGroup.createEl("button", {
+			cls: `bf-tool-btn${!isPro ? " is-locked" : ""}`,
+			text: isPro ? t(locale, "toolbarBulkShift") : `${t(locale, "toolbarBulkShift")} (${t(locale, "proBadge")})`,
+			attr: { type: "button", title: t(locale, "tipBulkShift") },
+		});
+		shiftBtn.addEventListener("click", () => this.handleBulkShift(dataset));
+
 		if (cascadePlan.length > 0 || layout.conflictCount > 0) {
 			const casBtn = planningGroup.createEl("button", {
 				cls: `bf-tool-btn is-conflict${!isPro ? " is-locked" : ""}`,
@@ -1587,6 +1958,7 @@ export class BasesFolioView extends BasesView implements HoverParent {
 			{ fmt: "html", label: "HTML" },
 			{ fmt: "svg", label: "SVG" },
 			{ fmt: "png", label: "PNG" },
+			{ fmt: "ics", label: "ICS" },
 		];
 		for (const item of quickFormats) {
 			const locked = isProFormat(item.fmt) && !isPro;

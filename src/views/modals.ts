@@ -5,6 +5,7 @@ import {
 	normalizeHexColor,
 	type ColumnDef,
 	type ExportFormat,
+	type NormalizedRow,
 	type PdfOrientation,
 	type PdfPageSize,
 	type ReportExportOptions,
@@ -19,6 +20,7 @@ import {
 	canonicalPriorityLabel,
 	canonicalStatusLabel,
 	clampProgress,
+	computeBulkShiftPlan,
 	enforceDateRange,
 	formatAssigneesInput,
 	normalizeScheduleForSave,
@@ -28,6 +30,8 @@ import {
 	resolvePriorityForSave,
 	syncProgressForStatusChange,
 	syncStatusForProgressChange,
+	type BulkShiftScope,
+	type BulkShiftStep,
 	type PrioritySelection,
 	type ScheduleStatusSelection,
 } from "../gantt/schedule-validation";
@@ -60,10 +64,12 @@ export class ProUpgradeModal extends Modal {
 
 		const list = contentEl.createEl("ul", { cls: "bf-pro-list" });
 		list.createEl("li", { text: t(this.locale, "proFeaturePlanning") });
+		list.createEl("li", { text: t(this.locale, "guideItemBulkShift") });
 		list.createEl("li", { text: t(this.locale, "proFeatureWorkload") });
 		list.createEl("li", { text: t(this.locale, "proFeaturePdf") });
 		list.createEl("li", { text: t(this.locale, "proFeatureXlsx") });
 		list.createEl("li", { text: t(this.locale, "proFeatureHtml") });
+		list.createEl("li", { text: t(this.locale, "guideItemIcs") });
 
 		contentEl.createEl("p", {
 			cls: "bf-modal-note",
@@ -863,6 +869,12 @@ export class ExportReportModal extends Modal {
 	private options: ReportExportOptions;
 	private sections: ReportSectionsConfig;
 	private selectedColumnIds: Set<string>;
+	private previewCardEl: HTMLElement | null = null;
+	private previewTitleEl: HTMLElement | null = null;
+	private previewSubEl: HTMLElement | null = null;
+	private previewLogoEl: HTMLElement | null = null;
+	private previewMetaEl: HTMLElement | null = null;
+	private previewSectionsEl: HTMLElement | null = null;
 
 	constructor(app: App, config: ExportModalConfig) {
 		super(app);
@@ -883,12 +895,55 @@ export class ExportReportModal extends Modal {
 		this.renderForm();
 	}
 
+	private refreshPreview(): void {
+		if (!this.previewCardEl) {
+			return;
+		}
+		const accent = normalizeHexColor(this.options.accentColor, "#4f46e5");
+		this.previewCardEl.removeClass("is-theme-slate", "is-theme-minimal", "is-theme-editorial");
+		this.previewCardEl.addClass(`is-theme-${this.options.theme}`);
+		this.previewCardEl.setCssProps({ "--bf-preview-accent": accent });
+
+		if (this.previewTitleEl) {
+			this.previewTitleEl.setText(this.options.title.trim() || t(this.config.locale, "reportTimelineHeading"));
+		}
+		if (this.previewSubEl) {
+			const sub = this.options.subtitle.trim();
+			this.previewSubEl.setText(sub);
+			this.previewSubEl.toggleClass("bf-hidden", !sub);
+		}
+		if (this.previewLogoEl) {
+			const hasLogo = Boolean((this.options.brandLogoPath ?? "").trim());
+			this.previewLogoEl.toggleClass("bf-hidden", !hasLogo);
+		}
+		if (this.previewMetaEl) {
+			const footerText = this.options.footer.trim() || t(this.config.locale, "reportFooterDefault");
+			this.previewMetaEl.setText(footerText);
+		}
+		if (this.previewSectionsEl) {
+			const activeLabels: string[] = [];
+			if (this.sections.includeKpis) activeLabels.push("KPI");
+			if (this.sections.includeGantt) activeLabels.push("Gantt");
+			if (this.sections.includeRisks) activeLabels.push(t(this.config.locale, "tabInsights"));
+			if (this.sections.includeWorkload) activeLabels.push(t(this.config.locale, "tabWorkload"));
+			if (this.sections.includeTable) activeLabels.push(t(this.config.locale, "reportColItem"));
+			this.previewSectionsEl.setText(activeLabels.join(" · "));
+		}
+	}
+
 	private renderForm(): void {
 		const { contentEl } = this;
 		const { locale, isPro } = this.config;
 		contentEl.empty();
 		contentEl.addClass("bf-modal");
 		this.setTitle(t(locale, "exportModalTitle"));
+
+		this.previewCardEl = null;
+		this.previewTitleEl = null;
+		this.previewSubEl = null;
+		this.previewLogoEl = null;
+		this.previewMetaEl = null;
+		this.previewSectionsEl = null;
 
 		new Setting(contentEl)
 			.setName(t(locale, "exportFormatLabel"))
@@ -901,6 +956,7 @@ export class ExportReportModal extends Modal {
 					.addOption("html", t(locale, "exportFormatHtml"))
 					.addOption("svg", t(locale, "exportFormatSvg"))
 					.addOption("png", t(locale, "exportFormatPng"))
+					.addOption("ics", t(locale, "exportFormatIcs"))
 					.setValue(this.options.format)
 					.onChange((val) => {
 						this.options.format = val as ExportFormat;
@@ -915,6 +971,35 @@ export class ExportReportModal extends Modal {
 			this.options.format === "markdown" ||
 			this.options.format === "xlsx" ||
 			isDocFormat;
+
+		if (isVisualFormat) {
+			contentEl.createDiv({ cls: "bf-studio-label", text: t(locale, "studioPreviewLabel") });
+			const preview = contentEl.createDiv({ cls: `bf-studio-preview is-theme-${this.options.theme}` });
+			const head = preview.createDiv({ cls: "bf-studio-preview-head" });
+			const headLeft = head.createDiv({ cls: "bf-studio-preview-head-text" });
+			this.previewTitleEl = headLeft.createDiv({ cls: "bf-studio-preview-title" });
+			this.previewSubEl = headLeft.createDiv({ cls: "bf-studio-preview-sub" });
+			this.previewLogoEl = head.createSpan({
+				cls: "bf-studio-preview-logo bf-hidden",
+				text: t(locale, "studioPreviewLogoBadge"),
+			});
+			const body = preview.createDiv({ cls: "bf-studio-preview-body" });
+			if (isDocFormat) {
+				const kpiRow = body.createDiv({ cls: "bf-studio-preview-kpis" });
+				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
+				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
+				kpiRow.createSpan({ cls: "bf-studio-preview-kpi" });
+			}
+			const bars = body.createDiv({ cls: "bf-studio-preview-bars" });
+			bars.createDiv({ cls: "bf-studio-preview-bar is-b1" });
+			bars.createDiv({ cls: "bf-studio-preview-bar is-b2" });
+			bars.createDiv({ cls: "bf-studio-preview-bar is-b3" });
+			const foot = preview.createDiv({ cls: "bf-studio-preview-foot" });
+			this.previewSectionsEl = foot.createSpan({ cls: "bf-studio-preview-sections" });
+			this.previewMetaEl = foot.createSpan({ cls: "bf-studio-preview-meta" });
+			this.previewCardEl = preview;
+			this.refreshPreview();
+		}
 
 		if (isDocFormat) {
 			new Setting(contentEl)
@@ -950,6 +1035,7 @@ export class ExportReportModal extends Modal {
 				item.createSpan({ text: def.label });
 				cb.addEventListener("change", () => {
 					this.sections[def.key] = cb.checked;
+					this.refreshPreview();
 				});
 			}
 		}
@@ -959,16 +1045,20 @@ export class ExportReportModal extends Modal {
 			.addText((text) => {
 				text.setValue(this.options.title).onChange((val) => {
 					this.options.title = val;
+					this.refreshPreview();
 				});
 			});
 
-		new Setting(contentEl)
-			.setName(t(locale, "exportSubtitleLabel"))
-			.addText((text) => {
-				text.setValue(this.options.subtitle).onChange((val) => {
-					this.options.subtitle = val;
+		if (this.options.format !== "ics") {
+			new Setting(contentEl)
+				.setName(t(locale, "exportSubtitleLabel"))
+				.addText((text) => {
+					text.setValue(this.options.subtitle).onChange((val) => {
+						this.options.subtitle = val;
+						this.refreshPreview();
+					});
 				});
-			});
+		}
 
 		if (isVisualFormat) {
 			new Setting(contentEl)
@@ -981,6 +1071,7 @@ export class ExportReportModal extends Modal {
 						.setValue(this.options.theme)
 						.onChange((val) => {
 							this.options.theme = val as ReportTheme;
+							this.refreshPreview();
 						});
 				});
 
@@ -994,6 +1085,7 @@ export class ExportReportModal extends Modal {
 				});
 				colorInput.addEventListener("input", () => {
 					this.options.accentColor = normalizeHexColor(colorInput.value, "#4f46e5");
+					this.refreshPreview();
 				});
 			}
 		}
@@ -1007,6 +1099,7 @@ export class ExportReportModal extends Modal {
 						.setValue(this.options.brandLogoPath ?? "")
 						.onChange((val) => {
 							this.options.brandLogoPath = val.trim();
+							this.refreshPreview();
 						});
 				});
 		}
@@ -1058,15 +1151,18 @@ export class ExportReportModal extends Modal {
 			}
 		}
 
-		new Setting(contentEl)
-			.setName(t(locale, "exportFooterLabel"))
-			.addText((text) => {
-				text.setValue(this.options.footer).onChange((val) => {
-					this.options.footer = val;
+		if (this.options.format !== "ics") {
+			new Setting(contentEl)
+				.setName(t(locale, "exportFooterLabel"))
+				.addText((text) => {
+					text.setValue(this.options.footer).onChange((val) => {
+						this.options.footer = val;
+						this.refreshPreview();
+					});
 				});
-			});
+		}
 
-		if (!isPro && (this.options.subtitle.trim() || this.options.footer.trim())) {
+		if (!isPro && this.options.format !== "ics" && (this.options.subtitle.trim() || this.options.footer.trim())) {
 			contentEl.createEl("p", {
 				cls: "bf-modal-note",
 				text: t(locale, "exportBrandingProNote"),
@@ -1121,6 +1217,142 @@ export class ExportReportModal extends Modal {
 	}
 }
 
+export class BulkShiftModal extends Modal {
+	private locale: ResolvedLocale;
+	private rows: NormalizedRow[];
+	private deltaDays = 7;
+	private shiftScope: BulkShiftScope = "unfinished";
+	private onApply: (deltaDays: number, scope: BulkShiftScope, steps: BulkShiftStep[]) => Promise<void>;
+
+	constructor(
+		app: App,
+		locale: ResolvedLocale,
+		rows: NormalizedRow[],
+		onApply: (deltaDays: number, scope: BulkShiftScope, steps: BulkShiftStep[]) => Promise<void>,
+	) {
+		super(app);
+		this.locale = locale;
+		this.rows = rows;
+		this.onApply = onApply;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.addClass("bf-modal");
+		this.setTitle(t(this.locale, "bulkShiftTitle"));
+
+		const presets = contentEl.createDiv({ cls: "bf-shift-presets" });
+		let numberInputEl: HTMLInputElement | null = null;
+		let previewHeadingEl: HTMLElement | null = null;
+		let previewListEl: HTMLUListElement | null = null;
+		let applyBtnEl: HTMLButtonElement | null = null;
+		let currentSteps: BulkShiftStep[] = [];
+
+		const updatePreview = () => {
+			currentSteps = computeBulkShiftPlan(this.rows, this.deltaDays, this.shiftScope);
+			if (previewHeadingEl) {
+				previewHeadingEl.setText(t(this.locale, "bulkShiftPreviewHeading", { count: currentSteps.length }));
+			}
+			if (previewListEl) {
+				previewListEl.empty();
+				if (currentSteps.length === 0) {
+					previewListEl.createEl("li", { text: t(this.locale, "bulkShiftPreviewEmpty") });
+				} else {
+					for (const step of currentSteps.slice(0, 8)) {
+						const beforeStr = [step.oldStart, step.oldEnd].filter(Boolean).join(" → ");
+						const afterStr = [step.newStart, step.newEnd].filter(Boolean).join(" → ");
+						previewListEl.createEl("li", { text: `${step.fileName}: ${beforeStr} ⇒ ${afterStr}` });
+					}
+					if (currentSteps.length > 8) {
+						previewListEl.createEl("li", { text: `… +${currentSteps.length - 8}` });
+					}
+				}
+			}
+			if (applyBtnEl) {
+				applyBtnEl.disabled = currentSteps.length === 0;
+			}
+		};
+
+		for (const delta of [-14, -7, -1, 1, 7, 14]) {
+			const label = delta > 0 ? `+${delta}d` : `${delta}d`;
+			const btn = presets.createEl("button", {
+				cls: "bf-shift-preset-btn",
+				text: label,
+				attr: { type: "button" },
+			});
+			btn.addEventListener("click", () => {
+				this.deltaDays = delta;
+				if (numberInputEl) {
+					numberInputEl.value = String(delta);
+				}
+				updatePreview();
+			});
+		}
+
+		const daysSetting = new Setting(contentEl)
+			.setName(t(this.locale, "bulkShiftDaysLabel"))
+			.setDesc(t(this.locale, "bulkShiftDaysDesc"));
+		const daysInput = daysSetting.controlEl.createEl("input", {
+			cls: "bf-progress-number",
+			type: "number",
+			attr: { min: "-365", max: "365", step: "1" },
+		});
+		daysInput.value = String(this.deltaDays);
+		numberInputEl = daysInput;
+		daysInput.addEventListener("input", () => {
+			const parsed = Number(daysInput.value);
+			this.deltaDays = Number.isFinite(parsed) ? Math.max(-365, Math.min(365, Math.round(parsed))) : 0;
+			updatePreview();
+		});
+
+		new Setting(contentEl)
+			.setName(t(this.locale, "bulkShiftScopeLabel"))
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("all", t(this.locale, "bulkShiftScopeAll"))
+					.addOption("unfinished", t(this.locale, "bulkShiftScopeUnfinished"))
+					.addOption("planned", t(this.locale, "bulkShiftScopePlanned"))
+					.setValue(this.shiftScope)
+					.onChange((val) => {
+						this.shiftScope = val as BulkShiftScope;
+						updatePreview();
+					});
+			});
+
+		previewHeadingEl = contentEl.createDiv({ cls: "bf-studio-label" });
+		previewListEl = contentEl.createEl("ul", { cls: "bf-preview-list" });
+
+		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
+		const cancelBtn = actions.createEl("button", {
+			text: t(this.locale, "exportCancel"),
+			attr: { type: "button" },
+		});
+		cancelBtn.addEventListener("click", () => this.close());
+
+		const applyBtn = actions.createEl("button", {
+			cls: "mod-cta",
+			text: t(this.locale, "bulkShiftApply"),
+			attr: { type: "button" },
+		});
+		applyBtnEl = applyBtn;
+		applyBtn.addEventListener("click", () => {
+			if (currentSteps.length === 0) return;
+			const appliedDelta = this.deltaDays;
+			const appliedScope = this.shiftScope;
+			const appliedSteps = currentSteps;
+			this.close();
+			void this.onApply(appliedDelta, appliedScope, appliedSteps);
+		});
+
+		updatePreview();
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
 export class QuickGuideModal extends Modal {
 	private locale: ResolvedLocale;
 
@@ -1142,9 +1374,11 @@ export class QuickGuideModal extends Modal {
 		});
 		const tlList = contentEl.createEl("ul", { cls: "bf-pro-list" });
 		tlList.createEl("li", { text: t(this.locale, "guideItemDrag") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemBoard") });
 		tlList.createEl("li", { text: t(this.locale, "guideItemDeps") });
 		tlList.createEl("li", { text: t(this.locale, "guideItemCritical") });
 		tlList.createEl("li", { text: t(this.locale, "guideItemCascade") });
+		tlList.createEl("li", { text: t(this.locale, "guideItemBulkShift") });
 		tlList.createEl("li", { text: t(this.locale, "guideItemBaseline") });
 
 		contentEl.createEl("h4", {
@@ -1155,6 +1389,7 @@ export class QuickGuideModal extends Modal {
 		viewList.createEl("li", { text: t(this.locale, "guideItemWorkload") });
 		viewList.createEl("li", { text: t(this.locale, "guideItemInsights") });
 		viewList.createEl("li", { text: t(this.locale, "guideItemStudio") });
+		viewList.createEl("li", { text: t(this.locale, "guideItemIcs") });
 
 		const actions = contentEl.createDiv({ cls: "bf-modal-actions" });
 		const closeBtn = actions.createEl("button", {

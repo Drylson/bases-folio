@@ -4,10 +4,10 @@ export type ZoomScale = "day" | "week" | "month" | "quarter" | "year";
 export type ReportTheme = "slate" | "minimal" | "editorial";
 export type PdfPageSize = "a4" | "letter";
 export type PdfOrientation = "landscape" | "portrait";
-export type ExportFormat = "csv" | "markdown" | "pdf" | "xlsx" | "html" | "svg" | "png";
+export type ExportFormat = "csv" | "markdown" | "pdf" | "xlsx" | "html" | "svg" | "png" | "ics";
 export type StatusTone = "done" | "in-progress" | "blocked" | "overdue" | "planned";
 export type PriorityTone = "high" | "medium" | "low" | "custom" | "";
-export type ViewSubTab = "timeline" | "workload" | "insights";
+export type ViewSubTab = "timeline" | "board" | "workload" | "insights";
 export type ReportTemplate = "executive" | "risk-audit" | "full-roadmap";
 
 export interface ReportSectionsConfig {
@@ -256,7 +256,14 @@ export interface GanttLayout {
 export const BASES_FOLIO_VIEW_TYPE = "bases-folio-timeline";
 
 export function isProFormat(format: ExportFormat): boolean {
-	return format === "pdf" || format === "xlsx" || format === "html" || format === "svg" || format === "png";
+	return (
+		format === "pdf" ||
+		format === "xlsx" ||
+		format === "html" ||
+		format === "svg" ||
+		format === "png" ||
+		format === "ics"
+	);
 }
 
 export function isProZoomScale(scale: ZoomScale): boolean {

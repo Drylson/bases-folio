@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { toUtcDate } from "../src/gantt/date-parser";
 import { computeScheduleInsights } from "../src/gantt/insights";
-import { formatAssigneesInput, parseAssigneesRaw } from "../src/gantt/schedule-validation";
+import { computeBulkShiftPlan, formatAssigneesInput, parseAssigneesRaw } from "../src/gantt/schedule-validation";
 import { computeWorkloadSummary } from "../src/gantt/workload";
 import { buildStarterBaseYaml } from "../src/templates/base-templates";
 import type { NormalizedDataset } from "../src/types";
@@ -197,4 +197,78 @@ describe("workload capacity and schedule insights", () => {
 		expect(esYaml).toContain("type: bases-folio-timeline");
 		expect(esYaml).not.toContain("type: table");
 	});
+
+	it("disables overload alerts and Health Score penalty when capacityThreshold is 0 (Unlimited)", () => {
+		const ds = makeTeamDataset();
+		const wl = computeWorkloadSummary(ds, {
+			capacityThreshold: 0,
+			locale: "en",
+			today: toUtcDate(2026, 11, 5)!,
+		});
+		expect(wl.capacityThreshold).toBe(0);
+		expect(wl.overloadedOwners).toEqual([]);
+		const alex = wl.owners.find((o) => o.owner === "Alex");
+		expect(alex?.overloadedBuckets).toBe(0);
+		expect(alex?.peakLoad).toBe(3); // Still reports real peak concurrency!
+		expect(alex?.cells.every((c) => !c.isOverloaded)).toBe(true);
+
+		const insights = computeScheduleInsights(ds, {
+			capacityThreshold: 0,
+			locale: "en",
+			today: toUtcDate(2026, 11, 15)!,
+		});
+		expect(insights.overloadedOwners).toEqual([]);
+		expect(insights.scoreBreakdown.map((b) => b.kind)).not.toContain("overload");
+
+		const insightsWithCap = computeScheduleInsights(ds, {
+			capacityThreshold: 2,
+			locale: "en",
+			today: toUtcDate(2026, 11, 15)!,
+		});
+		expect(insights.healthScore).toBeGreaterThan(insightsWithCap.healthScore);
+	});
+
+	it("computes bulk shift plans across scopes while preserving milestones and skipping undated tasks", () => {
+		const ds = makeTeamDataset();
+		ds.rows.push({
+			filePath: "M1.md",
+			fileName: "Launch milestone",
+			groupKey: "",
+			values: {},
+			rawValues: {},
+			startDate: toUtcDate(2026, 11, 12),
+			endDate: toUtcDate(2026, 11, 12),
+			progress: 0,
+			status: "Planned",
+			owner: "Alex",
+			isMilestone: true,
+		});
+		const today = toUtcDate(2026, 11, 5)!;
+
+		expect(computeBulkShiftPlan(ds.rows, 0, "all", today)).toEqual([]);
+
+		const allPlus7 = computeBulkShiftPlan(ds.rows, 7, "all", today);
+		// T1..T4 + M1 = 5 scheduled tasks; T5 undated is skipped
+		expect(allPlus7.map((s) => s.filePath)).toEqual(["T1.md", "T2.md", "T3.md", "T4.md", "M1.md"]);
+		expect(allPlus7[0]).toMatchObject({
+			oldStart: "2026-12-01",
+			oldEnd: "2026-12-10",
+			newStart: "2026-12-08",
+			newEnd: "2026-12-17",
+		});
+		const milestoneStep = allPlus7.find((s) => s.filePath === "M1.md")!;
+		expect(milestoneStep.newStart).toBe("2026-12-19");
+		expect(milestoneStep.newEnd).toBe("2026-12-19");
+
+		const unfinishedMinus3 = computeBulkShiftPlan(ds.rows, -3, "unfinished", today);
+		expect(unfinishedMinus3.map((s) => s.filePath)).toEqual(["T1.md", "T2.md", "T3.md", "M1.md"]);
+		expect(unfinishedMinus3[0]).toMatchObject({
+			newStart: "2026-11-28",
+			newEnd: "2026-12-07",
+		});
+
+		const plannedPlus7 = computeBulkShiftPlan(ds.rows, 7, "planned", today);
+		expect(plannedPlus7.map((s) => s.filePath)).toEqual(["T3.md", "M1.md"]);
+	});
 });
+

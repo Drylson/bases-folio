@@ -408,6 +408,10 @@ export default class BasesFolioPlugin extends Plugin {
 	public async loadSettings(): Promise<void> {
 		const loaded = (await this.loadData()) as Partial<BasesFolioSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...(loaded ?? {}) };
+		if (/^https:\/\/(?:www\.)?patreon\.com\/basesfolio(?:\/shop)?\/?$/i.test(this.settings.checkoutUrl.trim())) {
+			this.settings.checkoutUrl = DEFAULT_SETTINGS.checkoutUrl;
+			await this.saveSettings();
+		}
 	}
 
 	public async saveSettings(): Promise<void> {

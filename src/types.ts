@@ -78,7 +78,7 @@ export const DEFAULT_SETTINGS: BasesFolioSettings = {
 	csvIncludeBom: true,
 	csvSanitizeFormulas: true,
 	autoSyncScheduleFields: true,
-	checkoutUrl: "https://www.patreon.com/basesfolio/shop",
+	checkoutUrl: "https://www.patreon.com/drylson/shop",
 	licenseKey: "",
 };
 

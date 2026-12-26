@@ -1,11 +1,11 @@
 {
 	"id": "bases-folio",
 	"name": "Bases Folio",
-	"version": "2.2.1",
+	"version": "2.2.2",
 	"minAppVersion": "1.10.0",
 	"description": "Drag-and-resize Gantt timelines, synced Kanban board, dependencies, critical path, baseline variance, bulk shift, workload heatmap, Calendar (.ics), PDF, Excel (.xlsx), HTML, SVG, PNG, and CSV reports for Bases.",
 	"author": "Drylson",
 	"authorUrl": "https://github.com/Drylson",
-	"fundingUrl": "https://www.patreon.com/basesfolio/shop",
+	"fundingUrl": "https://www.patreon.com/drylson/shop",
 	"isDesktopOnly": false
 }
